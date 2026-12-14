@@ -2,6 +2,7 @@ pub use shared_abi::NativeHandle;
 
 use ropey::Rope;
 use std::fmt;
+use tree_sitter::{InputEdit, Parser, Point, Tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BufferError {
@@ -227,9 +228,186 @@ impl TextBuffer {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyntaxError {
+    InvalidRange { start: usize, end: usize },
+    InvalidByteOffset { offset: usize, len_bytes: usize },
+    LanguageUnavailable,
+    ParseUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum HighlightKind {
+    Key = 1,
+    String = 2,
+    Number = 3,
+    Constant = 4,
+    Comment = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighlightSpan {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub kind: HighlightKind,
+}
+
+pub struct SyntaxHighlighter {
+    parser: Parser,
+    source: String,
+    tree: Tree,
+}
+
+impl SyntaxHighlighter {
+    pub fn new() -> Result<Self, SyntaxError> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_json::LANGUAGE.into())
+            .map_err(|_| SyntaxError::LanguageUnavailable)?;
+        let source = String::new();
+        let tree = parser
+            .parse(&source, None)
+            .ok_or(SyntaxError::ParseUnavailable)?;
+        Ok(Self {
+            parser,
+            source,
+            tree,
+        })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn set_source(&mut self, source: &str) -> Result<(), SyntaxError> {
+        let tree = self
+            .parser
+            .parse(source, None)
+            .ok_or(SyntaxError::ParseUnavailable)?;
+        self.source = source.to_owned();
+        self.tree = tree;
+        Ok(())
+    }
+
+    pub fn replace(
+        &mut self,
+        start_byte: usize,
+        end_byte: usize,
+        replacement: &str,
+    ) -> Result<(), SyntaxError> {
+        if start_byte > end_byte {
+            return Err(SyntaxError::InvalidRange {
+                start: start_byte,
+                end: end_byte,
+            });
+        }
+
+        for offset in [start_byte, end_byte] {
+            if !self.source.is_char_boundary(offset) {
+                return Err(SyntaxError::InvalidByteOffset {
+                    offset,
+                    len_bytes: self.source.len(),
+                });
+            }
+        }
+
+        let start_position = point_at(&self.source, start_byte);
+        let old_end_position = point_at(&self.source, end_byte);
+        let new_end_position = advance_point(start_position, replacement);
+        let mut edited_tree = self.tree.clone();
+        edited_tree.edit(&InputEdit {
+            start_byte,
+            old_end_byte: end_byte,
+            new_end_byte: start_byte + replacement.len(),
+            start_position,
+            old_end_position,
+            new_end_position,
+        });
+
+        let mut new_source = self.source.clone();
+        new_source.replace_range(start_byte..end_byte, replacement);
+        let new_tree = self
+            .parser
+            .parse(&new_source, Some(&edited_tree))
+            .ok_or(SyntaxError::ParseUnavailable)?;
+
+        self.source = new_source;
+        self.tree = new_tree;
+        Ok(())
+    }
+
+    pub fn highlights(&self) -> Vec<HighlightSpan> {
+        let mut spans = Vec::new();
+        collect_highlights(self.tree.root_node(), &mut spans);
+        spans.sort_by_key(|span| (span.start_byte, span.end_byte));
+        spans
+    }
+}
+
+fn point_at(source: &str, byte_offset: usize) -> Point {
+    let prefix = &source[..byte_offset];
+    let row = prefix.bytes().filter(|byte| *byte == b'\n').count();
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .map_or(0, str::len);
+    Point { row, column }
+}
+
+fn advance_point(start: Point, text: &str) -> Point {
+    match text.rfind('\n') {
+        Some(newline) => Point {
+            row: start.row + text.bytes().filter(|byte| *byte == b'\n').count(),
+            column: text.len() - newline - 1,
+        },
+        None => Point {
+            row: start.row,
+            column: start.column + text.len(),
+        },
+    }
+}
+
+fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan>) {
+    let kind = match node.kind() {
+        "string" => {
+            let is_key = node
+                .parent()
+                .filter(|parent| parent.kind() == "pair")
+                .and_then(|parent| parent.child_by_field_name("key"))
+                .is_some_and(|key| key.start_byte() == node.start_byte());
+            Some(if is_key {
+                HighlightKind::Key
+            } else {
+                HighlightKind::String
+            })
+        }
+        "number" => Some(HighlightKind::Number),
+        "true" | "false" | "null" => Some(HighlightKind::Constant),
+        "comment" => Some(HighlightKind::Comment),
+        _ => None,
+    };
+
+    if let Some(kind) = kind {
+        spans.push(HighlightSpan {
+            start_byte: node.start_byte(),
+            end_byte: node.end_byte(),
+            kind,
+        });
+    }
+
+    for index in 0..node.child_count() {
+        if let Some(child) = node.child(index) {
+            collect_highlights(child, spans);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BufferError, NativeHandle, TextBuffer};
+    use super::{
+        BufferError, HighlightKind, NativeHandle, SyntaxError, SyntaxHighlighter, TextBuffer,
+    };
 
     #[test]
     fn native_handle_is_a_nullable_pointer() {
@@ -322,5 +500,53 @@ mod tests {
         assert!(buffer.insert(0, "").is_ok());
         assert!(!buffer.undo());
         assert_eq!(buffer.to_string(), "text");
+    }
+
+    #[test]
+    fn highlights_json_keys_strings_numbers_and_constants() {
+        let mut highlighter = SyntaxHighlighter::new().unwrap();
+        highlighter
+            .set_source(r#"{"name":"🦀","count":42,"ready":true}"#)
+            .unwrap();
+
+        let spans = highlighter.highlights();
+        assert_eq!(
+            spans.iter().map(|span| span.kind).collect::<Vec<_>>(),
+            [
+                HighlightKind::Key,
+                HighlightKind::String,
+                HighlightKind::Key,
+                HighlightKind::Number,
+                HighlightKind::Key,
+                HighlightKind::Constant,
+            ]
+        );
+        assert_eq!(&highlighter.source()[spans[1].start_byte..spans[1].end_byte], r#""🦀""#);
+    }
+
+    #[test]
+    fn incremental_edits_match_a_fresh_parse_and_reject_invalid_utf8_offsets() {
+        let mut highlighter = SyntaxHighlighter::new().unwrap();
+        highlighter
+            .set_source("{\n  \"name\": \"crab\",\n  \"value\": 1\n}")
+            .unwrap();
+        let source = highlighter.source().to_owned();
+        let start = source.find("crab").unwrap();
+        highlighter.replace(start, start + 4, "🦀\n").unwrap();
+
+        let mut fresh = SyntaxHighlighter::new().unwrap();
+        fresh.set_source(highlighter.source()).unwrap();
+        assert_eq!(
+            highlighter.tree.root_node().to_sexp(),
+            fresh.tree.root_node().to_sexp()
+        );
+        assert_eq!(
+            highlighter.replace(start + 1, start + 2, "x"),
+            Err(SyntaxError::InvalidByteOffset {
+                offset: start + 1,
+                len_bytes: highlighter.source().len()
+            })
+        );
+        assert!(highlighter.source().contains("🦀\n"));
     }
 }
