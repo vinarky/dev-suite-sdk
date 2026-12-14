@@ -348,10 +348,7 @@ impl SyntaxHighlighter {
 fn point_at(source: &str, byte_offset: usize) -> Point {
     let prefix = &source[..byte_offset];
     let row = prefix.bytes().filter(|byte| *byte == b'\n').count();
-    let column = prefix
-        .rsplit('\n')
-        .next()
-        .map_or(0, str::len);
+    let column = prefix.rsplit('\n').next().map_or(0, str::len);
     Point { row, column }
 }
 
@@ -521,7 +518,10 @@ mod tests {
                 HighlightKind::Constant,
             ]
         );
-        assert_eq!(&highlighter.source()[spans[1].start_byte..spans[1].end_byte], r#""🦀""#);
+        assert_eq!(
+            &highlighter.source()[spans[1].start_byte..spans[1].end_byte],
+            r#""🦀""#
+        );
     }
 
     #[test]
