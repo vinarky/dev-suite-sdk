@@ -1,0 +1,11 @@
+[package]
+name = "editor-jni"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "editor"
+crate-type = ["cdylib"]
+
+[dependencies]
+editor-core = { path = "../editor-core" }
