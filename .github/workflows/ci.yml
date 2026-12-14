@@ -39,16 +39,13 @@ jobs:
         with:
           workspaces: rust-core
 
-      - name: Set up Android SDK & NDK
-        if: steps.detect.outputs.has_rust == 'true' || steps.detect.outputs.has_android == 'true'
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK (r26d)
         if: steps.detect.outputs.has_rust == 'true'
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "ndk;26.3.11579264"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
         if: steps.detect.outputs.has_rust == 'true'
