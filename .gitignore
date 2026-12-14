@@ -1,0 +1,4 @@
+/rust-core/target/
+/android-libs/.gradle/
+/android-libs/build/
+/android-libs/*/build/

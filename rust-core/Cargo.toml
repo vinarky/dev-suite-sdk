@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "shared-abi",
+    "editor-core",
+    "editor-jni",
+]
+resolver = "2"
