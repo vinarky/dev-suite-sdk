@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 shared-abi = { path = "../shared-abi" }
+ropey = "1.6.1"
