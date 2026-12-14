@@ -7,6 +7,8 @@ android {
     namespace = "dev.vinarky.devsuite.editor"
     compileSdk = 34
 
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
+
     defaultConfig {
         minSdk = 24
     }

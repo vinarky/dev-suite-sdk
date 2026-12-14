@@ -9,3 +9,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 editor-core = { path = "../editor-core" }
+jni = "0.21.1"

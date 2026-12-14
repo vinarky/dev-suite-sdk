@@ -22,3 +22,10 @@ dev-suite-sdk/
     ├── copilot-setup-steps.yml
     └── workflows/ci.yml
 ```
+
+## Editor syntax highlighting
+
+The editor currently bundles the Tree-sitter JSON grammar. `EditorView.setText`
+sets the source, and `replaceText` accepts UTF-16 offsets while validating
+surrogate boundaries before applying incremental native edits. Call `close()`
+when the view is no longer needed to release its native editor handle.
