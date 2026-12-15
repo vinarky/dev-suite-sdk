@@ -1147,7 +1147,7 @@ mod tests {
         assert_eq!(frame.lines[1].text, "  \"a\": 1,");
         assert!(!frame.lines[1].spans.is_empty());
 
-        doc.set_cursor_utf16(5).unwrap();
+        doc.set_cursor_utf16(6).unwrap();
         assert!(doc.delete_surrounding_utf16(1, 0).unwrap());
         assert_eq!(doc.text(), "{\n  \"\": 1,\n  \"b\": 2\n}");
     }
