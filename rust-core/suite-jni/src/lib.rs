@@ -1,5 +1,5 @@
 use core::ffi::c_void;
-use editor_core::EditorDocument;
+use editor_core::{EditorDocument, LanguageId};
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -223,6 +223,31 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
             guard.renderer.detach_surface_sync();
         }
     }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetLanguage(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    language_id: jint,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(language) = LanguageId::from_i32(language_id) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc.set_language(language).is_ok();
+            if ok {
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[allow(non_snake_case)]

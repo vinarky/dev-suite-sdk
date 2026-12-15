@@ -2,7 +2,8 @@ pub use shared_abi::{NativeHandle, RenderFrame, RenderLine, RgbaColor, StyledSpa
 
 use ropey::Rope;
 use std::fmt;
-use tree_sitter::{InputEdit, Parser, Point, Tree};
+use streaming_iterator::StreamingIterator;
+use tree_sitter::{InputEdit, Language, Parser, Point, Query, QueryCursor, TextProvider, Tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BufferError {
@@ -273,12 +274,39 @@ pub enum SyntaxError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+pub enum LanguageId {
+    PlainText = 0,
+    Json = 1,
+    Rust = 2,
+    Python = 3,
+    Java = 4,
+}
+
+impl LanguageId {
+    pub fn from_i32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::PlainText),
+            1 => Some(Self::Json),
+            2 => Some(Self::Rust),
+            3 => Some(Self::Python),
+            4 => Some(Self::Java),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
 pub enum HighlightKind {
     Key = 1,
     String = 2,
     Number = 3,
     Constant = 4,
     Comment = 5,
+    Keyword = 6,
+    Function = 7,
+    Type = 8,
+    Operator = 9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,9 +401,42 @@ impl SyntaxHighlighter {
     }
 
     pub fn highlights(&self) -> Vec<HighlightSpan> {
+        self.highlights_in_range(0, self.buffer.len_bytes())
+    }
+
+    pub fn highlights_in_range(&self, start_byte: usize, end_byte: usize) -> Vec<HighlightSpan> {
+        let (Some(tree), Some(query)) = (self.tree.as_ref(), self.query.as_ref()) else {
+            return Vec::new();
+        };
+        if start_byte >= end_byte {
+            return Vec::new();
+        }
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(start_byte..end_byte);
+        let provider = RopeTextProvider {
+            rope: &self.buffer.rope,
+        };
         let mut spans = Vec::new();
-        collect_highlights(self.tree.root_node(), &mut spans);
+        let mut matches = cursor.matches(query, tree.root_node(), provider);
+        while let Some(m) = matches.next() {
+            for capture in m.captures {
+                let capture_name = &query.capture_names()[capture.index as usize];
+                if let Some(kind) = map_capture_name(capture_name) {
+                    let node = capture.node;
+                    let s = node.start_byte().max(start_byte);
+                    let e = node.end_byte().min(end_byte);
+                    if s < e {
+                        spans.push(HighlightSpan {
+                            start_byte: s,
+                            end_byte: e,
+                            kind,
+                        });
+                    }
+                }
+            }
+        }
         spans.sort_by_key(|span| (span.start_byte, span.end_byte));
+        spans.dedup_by_key(|span| (span.start_byte, span.end_byte));
         spans
     }
 }
@@ -402,8 +463,10 @@ fn advance_point(start: Point, text: &str) -> Point {
 
 pub struct EditorDocument {
     buffer: TextBuffer,
+    language_id: LanguageId,
     parser: Parser,
-    tree: Tree,
+    query: Option<Query>,
+    tree: Option<Tree>,
     cursor_byte: usize,
     selection_anchor_byte: Option<usize>,
 }
@@ -414,20 +477,53 @@ impl EditorDocument {
     }
 
     pub fn from_text(text: &str) -> Result<Self, SyntaxError> {
+        Self::from_text_with_language(text, LanguageId::Json)
+    }
+
+    pub fn from_text_with_language(
+        text: &str,
+        language_id: LanguageId,
+    ) -> Result<Self, SyntaxError> {
         let mut parser = Parser::new();
-        parser
-            .set_language(&tree_sitter_json::LANGUAGE.into())
-            .map_err(|_| SyntaxError::LanguageUnavailable)?;
         let buffer = TextBuffer::from_text(text);
-        let tree = parse_rope(&mut parser, &buffer.rope, None)
-            .ok_or(SyntaxError::ParseUnavailable)?;
+        let query = configure_parser(&mut parser, language_id)?;
+        let tree = if language_id == LanguageId::PlainText {
+            None
+        } else {
+            Some(
+                parse_rope(&mut parser, &buffer.rope, None)
+                    .ok_or(SyntaxError::ParseUnavailable)?,
+            )
+        };
         Ok(Self {
             buffer,
+            language_id,
             parser,
+            query,
             tree,
             cursor_byte: 0,
             selection_anchor_byte: None,
         })
+    }
+
+    pub fn language(&self) -> LanguageId {
+        self.language_id
+    }
+
+    pub fn set_language(&mut self, language_id: LanguageId) -> Result<(), SyntaxError> {
+        let query = configure_parser(&mut self.parser, language_id)?;
+        let tree = if language_id == LanguageId::PlainText {
+            None
+        } else {
+            Some(
+                parse_rope(&mut self.parser, &self.buffer.rope, None)
+                    .ok_or(SyntaxError::ParseUnavailable)?,
+            )
+        };
+        self.language_id = language_id;
+        self.query = query;
+        self.tree = tree;
+        Ok(())
     }
 
     pub fn text(&self) -> String {
@@ -496,8 +592,14 @@ impl EditorDocument {
 
     pub fn set_text(&mut self, text: &str) -> Result<(), SyntaxError> {
         let buffer = TextBuffer::from_text(text);
-        let tree = parse_rope(&mut self.parser, &buffer.rope, None)
-            .ok_or(SyntaxError::ParseUnavailable)?;
+        let tree = if self.language_id == LanguageId::PlainText {
+            None
+        } else {
+            Some(
+                parse_rope(&mut self.parser, &buffer.rope, None)
+                    .ok_or(SyntaxError::ParseUnavailable)?,
+            )
+        };
         self.buffer = buffer;
         self.tree = tree;
         self.cursor_byte = 0;
@@ -632,9 +734,42 @@ impl EditorDocument {
     }
 
     pub fn highlights(&self) -> Vec<HighlightSpan> {
+        self.highlights_in_range(0, self.buffer.len_bytes())
+    }
+
+    pub fn highlights_in_range(&self, start_byte: usize, end_byte: usize) -> Vec<HighlightSpan> {
+        let (Some(tree), Some(query)) = (self.tree.as_ref(), self.query.as_ref()) else {
+            return Vec::new();
+        };
+        if start_byte >= end_byte {
+            return Vec::new();
+        }
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(start_byte..end_byte);
+        let provider = RopeTextProvider {
+            rope: &self.buffer.rope,
+        };
         let mut spans = Vec::new();
-        collect_highlights(self.tree.root_node(), &mut spans);
+        let mut matches = cursor.matches(query, tree.root_node(), provider);
+        while let Some(m) = matches.next() {
+            for capture in m.captures {
+                let capture_name = &query.capture_names()[capture.index as usize];
+                if let Some(kind) = map_capture_name(capture_name) {
+                    let node = capture.node;
+                    let s = node.start_byte().max(start_byte);
+                    let e = node.end_byte().min(end_byte);
+                    if s < e {
+                        spans.push(HighlightSpan {
+                            start_byte: s,
+                            end_byte: e,
+                            kind,
+                        });
+                    }
+                }
+            }
+        }
         spans.sort_by_key(|span| (span.start_byte, span.end_byte));
+        spans.dedup_by_key(|span| (span.start_byte, span.end_byte));
         spans
     }
 
@@ -744,7 +879,13 @@ impl EditorDocument {
         let visible_count = ((viewport_height / line_height).ceil().max(1.0) as usize) + 2;
         let last_visible_line = (first_visible_line + visible_count).min(total_lines);
 
-        let all_spans = self.highlights();
+        let range_start_byte = self.buffer.rope.line_to_byte(first_visible_line);
+        let range_end_byte = if last_visible_line >= total_lines {
+            self.buffer.len_bytes()
+        } else {
+            self.buffer.rope.line_to_byte(last_visible_line)
+        };
+        let all_spans = self.highlights_in_range(range_start_byte, range_end_byte);
         let mut lines = Vec::with_capacity(last_visible_line.saturating_sub(first_visible_line));
 
         for line_idx in first_visible_line..last_visible_line {
@@ -844,7 +985,10 @@ impl EditorDocument {
         old_end_position: Point,
         new_end_position: Point,
     ) -> Result<(), SyntaxError> {
-        let mut edited_tree = self.tree.clone();
+        let Some(current_tree) = self.tree.as_ref() else {
+            return Ok(());
+        };
+        let mut edited_tree = current_tree.clone();
         edited_tree.edit(&InputEdit {
             start_byte,
             old_end_byte,
@@ -853,15 +997,110 @@ impl EditorDocument {
             old_end_position,
             new_end_position,
         });
-        self.tree = parse_rope(&mut self.parser, &self.buffer.rope, Some(&edited_tree))
-            .ok_or(SyntaxError::ParseUnavailable)?;
+        self.tree = Some(
+            parse_rope(&mut self.parser, &self.buffer.rope, Some(&edited_tree))
+                .ok_or(SyntaxError::ParseUnavailable)?,
+        );
         Ok(())
+    }
+}
+
+struct RopeTextProvider<'a> {
+    rope: &'a Rope,
+}
+
+impl<'a> TextProvider<&'a [u8]> for RopeTextProvider<'a> {
+    type I = RopeChunkIter<'a>;
+
+    fn text(&mut self, node: tree_sitter::Node<'_>) -> Self::I {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        RopeChunkIter {
+            rope: self.rope,
+            pos: start,
+            end,
+        }
+    }
+}
+
+struct RopeChunkIter<'a> {
+    rope: &'a Rope,
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> Iterator for RopeChunkIter<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.pos >= self.end || self.pos >= self.rope.len_bytes() {
+            return None;
+        }
+        let (chunk, chunk_start, _, _) = self.rope.chunk_at_byte(self.pos);
+        let rel_start = self.pos - chunk_start;
+        let avail = chunk.len() - rel_start;
+        let take = avail.min(self.end - self.pos);
+        self.pos += take;
+        Some(&chunk.as_bytes()[rel_start..rel_start + take])
+    }
+}
+
+const JSON_HIGHLIGHTS_QUERY: &str = r#"
+(pair key: (string) @property)
+(string) @string
+(number) @number
+[(true) (false) (null)] @constant.builtin
+(comment) @comment
+"#;
+
+fn configure_parser(
+    parser: &mut Parser,
+    language_id: LanguageId,
+) -> Result<Option<Query>, SyntaxError> {
+    let (language, query_src): (Language, &str) = match language_id {
+        LanguageId::PlainText => return Ok(None),
+        LanguageId::Json => (tree_sitter_json::LANGUAGE.into(), JSON_HIGHLIGHTS_QUERY),
+        LanguageId::Rust => (tree_sitter_rust::LANGUAGE.into(), tree_sitter_rust::HIGHLIGHTS_QUERY),
+        LanguageId::Python => (
+            tree_sitter_python::LANGUAGE.into(),
+            tree_sitter_python::HIGHLIGHTS_QUERY,
+        ),
+        LanguageId::Java => (tree_sitter_java::LANGUAGE.into(), tree_sitter_java::HIGHLIGHTS_QUERY),
+    };
+    parser
+        .set_language(&language)
+        .map_err(|_| SyntaxError::LanguageUnavailable)?;
+    let query = Query::new(&language, query_src).map_err(|_| SyntaxError::LanguageUnavailable)?;
+    Ok(Some(query))
+}
+
+fn map_capture_name(name: &str) -> Option<HighlightKind> {
+    if name.starts_with("comment") {
+        Some(HighlightKind::Comment)
+    } else if name.starts_with("string") {
+        Some(HighlightKind::String)
+    } else if name.starts_with("number") || name.starts_with("float") {
+        Some(HighlightKind::Number)
+    } else if name.starts_with("constant") {
+        Some(HighlightKind::Constant)
+    } else if name.starts_with("keyword") {
+        Some(HighlightKind::Keyword)
+    } else if name.starts_with("function") {
+        Some(HighlightKind::Function)
+    } else if name.starts_with("type") || name.starts_with("constructor") {
+        Some(HighlightKind::Type)
+    } else if name.starts_with("property") || name.starts_with("attribute") {
+        Some(HighlightKind::Key)
+    } else if name.starts_with("operator") {
+        Some(HighlightKind::Operator)
+    } else {
+        None
     }
 }
 
 fn parse_rope(parser: &mut Parser, rope: &Rope, old_tree: Option<&Tree>) -> Option<Tree> {
     let total_bytes = rope.len_bytes();
-    parser.parse_with(
+    parser.parse_with_options(
         &mut |byte_offset, _| {
             if byte_offset >= total_bytes {
                 &[]
@@ -871,6 +1110,7 @@ fn parse_rope(parser: &mut Parser, rope: &Rope, old_tree: Option<&Tree>) -> Opti
             }
         },
         old_tree,
+        None,
     )
 }
 
@@ -890,6 +1130,10 @@ fn highlight_color(kind: HighlightKind) -> RgbaColor {
         HighlightKind::Number => RgbaColor::new(209, 154, 102, 255),
         HighlightKind::Constant => RgbaColor::new(224, 108, 117, 255),
         HighlightKind::Comment => RgbaColor::new(127, 132, 142, 255),
+        HighlightKind::Keyword => RgbaColor::new(198, 120, 221, 255),
+        HighlightKind::Function => RgbaColor::new(97, 175, 239, 255),
+        HighlightKind::Type => RgbaColor::new(229, 192, 123, 255),
+        HighlightKind::Operator => RgbaColor::new(86, 182, 194, 255),
     }
 }
 
@@ -931,8 +1175,8 @@ fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan
 #[cfg(test)]
 mod tests {
     use super::{
-        BufferError, DocumentError, EditorDocument, HighlightKind, NativeHandle, SyntaxError,
-        SyntaxHighlighter, TextBuffer,
+        BufferError, DocumentError, EditorDocument, HighlightKind, LanguageId, NativeHandle,
+        SyntaxError, SyntaxHighlighter, TextBuffer,
     };
 
     #[test]
@@ -1150,5 +1394,30 @@ mod tests {
         doc.set_cursor_utf16(6).unwrap();
         assert!(doc.delete_surrounding_utf16(1, 0).unwrap());
         assert_eq!(doc.text(), "{\n  \"\": 1,\n  \"b\": 2\n}");
+    }
+
+    #[test]
+    fn editor_document_highlights_rust_python_java_and_plaintext() {
+        let mut doc =
+            EditorDocument::from_text_with_language("fn main() {\n    let x = 42;\n}", LanguageId::Rust)
+                .unwrap();
+        let rust_kinds: Vec<_> = doc.highlights().into_iter().map(|s| s.kind).collect();
+        assert!(rust_kinds.contains(&HighlightKind::Keyword));
+        assert!(rust_kinds.contains(&HighlightKind::Function));
+        assert!(rust_kinds.contains(&HighlightKind::Number));
+
+        doc.set_language(LanguageId::Python).unwrap();
+        doc.set_text("def greet():\n    return \"hi\"\n").unwrap();
+        let py_kinds: Vec<_> = doc.highlights().into_iter().map(|s| s.kind).collect();
+        assert!(py_kinds.contains(&HighlightKind::Keyword));
+        assert!(py_kinds.contains(&HighlightKind::String));
+
+        doc.set_language(LanguageId::Java).unwrap();
+        doc.set_text("class Main { int x = 1; }").unwrap();
+        let java_kinds: Vec<_> = doc.highlights().into_iter().map(|s| s.kind).collect();
+        assert!(java_kinds.contains(&HighlightKind::Keyword));
+
+        doc.set_language(LanguageId::PlainText).unwrap();
+        assert!(doc.highlights().is_empty());
     }
 }
