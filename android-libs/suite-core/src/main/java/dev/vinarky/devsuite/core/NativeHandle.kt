@@ -1,5 +1,6 @@
 package dev.vinarky.devsuite.core
 
+import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
 
 interface NativeHandle : AutoCloseable {
@@ -11,6 +12,30 @@ class EditorNativeHandle private constructor() : NativeHandle {
 
     override val pointer: Long
         get() = nativePointer.get()
+
+    @Synchronized
+    fun attachSurface(surface: Surface, width: Int, height: Int, density: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeAttachSurface(handle, surface, width, height, density)
+        }
+    }
+
+    @Synchronized
+    fun resizeSurface(width: Int, height: Int) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeResizeSurface(handle, width, height)
+        }
+    }
+
+    @Synchronized
+    fun detachSurface() {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeDetachSurface(handle)
+        }
+    }
 
     @Synchronized
     fun setText(text: String): Boolean {
@@ -28,6 +53,15 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun deleteSurroundingUtf16(beforeUtf16: Int, afterUtf16: Int): Boolean {
+        val handle = pointer
+        return handle != 0L &&
+            beforeUtf16 >= 0 &&
+            afterUtf16 >= 0 &&
+            nativeDeleteSurroundingUtf16(handle, beforeUtf16, afterUtf16)
+    }
+
+    @Synchronized
     fun undo(): Boolean {
         val handle = pointer
         return handle != 0L && nativeUndo(handle)
@@ -40,49 +74,103 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
-    fun getText(): String {
+    fun getCursorUtf16(): Int {
         val handle = pointer
-        return if (handle == 0L) "" else nativeGetText(handle).orEmpty()
+        return if (handle == 0L) 0 else nativeGetCursorUtf16(handle)
     }
 
     @Synchronized
-    fun highlights(): IntArray {
+    fun setSelectionUtf16(anchorUtf16: Int, cursorUtf16: Int): Boolean {
         val handle = pointer
-        return if (handle == 0L) intArrayOf() else nativeHighlights(handle)
+        return handle != 0L &&
+            anchorUtf16 >= 0 &&
+            cursorUtf16 >= 0 &&
+            nativeSetSelectionUtf16(handle, anchorUtf16, cursorUtf16)
+    }
+
+    @Synchronized
+    fun getTextBeforeCursor(maxChars: Int): String {
+        val handle = pointer
+        return if (handle == 0L) "" else nativeGetTextBeforeCursor(handle, maxChars).orEmpty()
+    }
+
+    @Synchronized
+    fun getTextAfterCursor(maxChars: Int): String {
+        val handle = pointer
+        return if (handle == 0L) "" else nativeGetTextAfterCursor(handle, maxChars).orEmpty()
+    }
+
+    @Synchronized
+    fun getSelectedText(): String {
+        val handle = pointer
+        return if (handle == 0L) "" else nativeGetSelectedText(handle).orEmpty()
+    }
+
+    @Synchronized
+    fun scrollBy(dx: Float, dy: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeScrollBy(handle, dx, dy)
+        }
+    }
+
+    @Synchronized
+    fun tapAt(x: Float, y: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeTapAt(handle, x, y)
+        }
     }
 
     @Synchronized
     override fun close() {
         val handle = nativePointer.getAndSet(0L)
         if (handle != 0L) {
+            nativeDetachSurface(handle)
             nativeDestroy(handle)
         }
     }
 
-    private external fun nativeDestroy(pointer: Long)
-
     private external fun nativeCreate(): Long
-
+    private external fun nativeDestroy(pointer: Long)
+    private external fun nativeAttachSurface(
+        pointer: Long,
+        surface: Surface,
+        width: Int,
+        height: Int,
+        density: Float,
+    )
+    private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
+    private external fun nativeDetachSurface(pointer: Long)
     private external fun nativeSetText(pointer: Long, text: String): Boolean
-
     private external fun nativeReplaceUtf16(
         pointer: Long,
         startUtf16: Int,
         endUtf16: Int,
         replacement: String,
     ): Boolean
-
+    private external fun nativeDeleteSurroundingUtf16(
+        pointer: Long,
+        beforeUtf16: Int,
+        afterUtf16: Int,
+    ): Boolean
     private external fun nativeUndo(pointer: Long): Boolean
-
     private external fun nativeRedo(pointer: Long): Boolean
-
-    private external fun nativeGetText(pointer: Long): String?
-
-    private external fun nativeHighlights(pointer: Long): IntArray
+    private external fun nativeGetCursorUtf16(pointer: Long): Int
+    private external fun nativeSetSelectionUtf16(
+        pointer: Long,
+        anchorUtf16: Int,
+        cursorUtf16: Int,
+    ): Boolean
+    private external fun nativeGetTextBeforeCursor(pointer: Long, maxChars: Int): String?
+    private external fun nativeGetTextAfterCursor(pointer: Long, maxChars: Int): String?
+    private external fun nativeGetSelectedText(pointer: Long): String?
+    private external fun nativeScrollBy(pointer: Long, dx: Float, dy: Float)
+    private external fun nativeTapAt(pointer: Long, x: Float, y: Float)
 
     companion object {
         init {
-            System.loadLibrary("editor")
+            System.loadLibrary("devsuite")
         }
 
         fun create(): EditorNativeHandle {

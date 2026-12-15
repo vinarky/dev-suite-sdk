@@ -1,0 +1,15 @@
+[package]
+name = "render-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+shared-abi = { path = "../shared-abi" }
+bytemuck = { version = "1.21", features = ["derive"] }
+cosmic-text = "0.12"
+pollster = "0.4"
+raw-window-handle = "0.6"
+wgpu = { version = "24.0", default-features = false, features = ["wgsl", "gles", "vulkan"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = "0.6"

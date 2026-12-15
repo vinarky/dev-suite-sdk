@@ -1,4 +1,4 @@
-pub use shared_abi::NativeHandle;
+pub use shared_abi::{NativeHandle, RenderFrame, RenderLine, RgbaColor, StyledSpan};
 
 use ropey::Rope;
 use std::fmt;
@@ -667,6 +667,157 @@ impl EditorDocument {
         )
     }
 
+    pub fn selected_text(&self) -> String {
+        let Some((start, end)) = self.selection_bytes() else {
+            return String::new();
+        };
+        let start_char = self.buffer.rope.byte_to_char(start);
+        let end_char = self.buffer.rope.byte_to_char(end);
+        self.buffer.rope.slice(start_char..end_char).to_string()
+    }
+
+    pub fn delete_surrounding_utf16(
+        &mut self,
+        before_utf16: usize,
+        after_utf16: usize,
+    ) -> Result<bool, DocumentError> {
+        if let Some((start_byte, end_byte)) = self.selection_bytes() {
+            self.replace_bytes(start_byte, end_byte, "")?;
+            return Ok(true);
+        }
+        let cursor_char = self.buffer.rope.byte_to_char(self.cursor_byte);
+        let cursor_utf16 = self.buffer.rope.char_to_utf16_cu(cursor_char);
+        let total_utf16 = self.len_utf16();
+        let start_utf16 = cursor_utf16.saturating_sub(before_utf16);
+        let end_utf16 = cursor_utf16.saturating_add(after_utf16).min(total_utf16);
+        if start_utf16 == end_utf16 {
+            return Ok(false);
+        }
+        let start_char = self.buffer.rope.utf16_cu_to_char(start_utf16);
+        let end_char = self.buffer.rope.utf16_cu_to_char(end_utf16);
+        let start_byte = self.buffer.rope.char_to_byte(start_char);
+        let end_byte = self.buffer.rope.char_to_byte(end_char);
+        self.replace_bytes(start_byte, end_byte, "")?;
+        Ok(true)
+    }
+
+    pub fn move_cursor_to_line_byte_col(
+        &mut self,
+        line: usize,
+        byte_col: usize,
+    ) -> Result<(), BufferError> {
+        let line_count = self.buffer.rope.len_lines();
+        let clamped_line = line.min(line_count.saturating_sub(1));
+        let line_start_byte = self.buffer.rope.line_to_byte(clamped_line);
+        let line_slice = self.buffer.rope.line(clamped_line);
+        let mut content_chars = line_slice.len_chars();
+        if content_chars > 0 && line_slice.char(content_chars - 1) == '\n' {
+            content_chars -= 1;
+            if content_chars > 0 && line_slice.char(content_chars - 1) == '\r' {
+                content_chars -= 1;
+            }
+        }
+        let max_bytes = line_slice.slice(..content_chars).len_bytes();
+        let target_in_line = byte_col.min(max_bytes);
+        let char_in_line = line_slice.byte_to_char(target_in_line);
+        let snapped_byte_in_line = line_slice.char_to_byte(char_in_line);
+        self.cursor_byte = line_start_byte + snapped_byte_in_line;
+        self.selection_anchor_byte = None;
+        Ok(())
+    }
+
+    pub fn build_render_frame(
+        &self,
+        scroll_x: f32,
+        scroll_y: f32,
+        viewport_height: f32,
+        density: f32,
+    ) -> RenderFrame {
+        let scale = density.max(1.0);
+        let font_size = 14.0 * scale;
+        let line_height = font_size * 1.45;
+        let total_lines = self.buffer.rope.len_lines().max(1);
+        let max_scroll_y = ((total_lines as f32) * line_height - viewport_height).max(0.0);
+        let clamped_scroll_y = scroll_y.clamp(0.0, max_scroll_y);
+
+        let first_visible_line = (clamped_scroll_y / line_height).floor().max(0.0) as usize;
+        let visible_count = ((viewport_height / line_height).ceil().max(1.0) as usize) + 2;
+        let last_visible_line = (first_visible_line + visible_count).min(total_lines);
+
+        let all_spans = self.highlights();
+        let mut lines = Vec::with_capacity(last_visible_line.saturating_sub(first_visible_line));
+
+        for line_idx in first_visible_line..last_visible_line {
+            let line_start_byte = self.buffer.rope.line_to_byte(line_idx);
+            let line_slice = self.buffer.rope.line(line_idx);
+            let mut content_chars = line_slice.len_chars();
+            if content_chars > 0 && line_slice.char(content_chars - 1) == '\n' {
+                content_chars -= 1;
+                if content_chars > 0 && line_slice.char(content_chars - 1) == '\r' {
+                    content_chars -= 1;
+                }
+            }
+            let content_slice = line_slice.slice(..content_chars);
+            let line_end_byte = line_start_byte + content_slice.len_bytes();
+            let text = content_slice.to_string();
+
+            let mut line_spans = Vec::new();
+            for span in &all_spans {
+                if span.end_byte <= line_start_byte {
+                    continue;
+                }
+                if span.start_byte >= line_end_byte {
+                    break;
+                }
+                let rel_start = span.start_byte.saturating_sub(line_start_byte);
+                let rel_end = (span.end_byte.min(line_end_byte)).saturating_sub(line_start_byte);
+                if rel_start < rel_end {
+                    line_spans.push(StyledSpan {
+                        start_byte: rel_start,
+                        end_byte: rel_end,
+                        color: highlight_color(span.kind),
+                    });
+                }
+            }
+
+            lines.push(RenderLine {
+                line_number: line_idx + 1,
+                text,
+                spans: line_spans,
+            });
+        }
+
+        let cursor_line = self.buffer.rope.byte_to_line(self.cursor_byte);
+        let cursor_line_start = self.buffer.rope.line_to_byte(cursor_line);
+        let cursor_byte_in_line = self.cursor_byte.saturating_sub(cursor_line_start);
+
+        let selection = self.selection_bytes().map(|(s, e)| {
+            let sl = self.buffer.rope.byte_to_line(s);
+            let sc = s.saturating_sub(self.buffer.rope.line_to_byte(sl));
+            let el = self.buffer.rope.byte_to_line(e);
+            let ec = e.saturating_sub(self.buffer.rope.line_to_byte(el));
+            (sl, sc, el, ec)
+        });
+
+        let digits = total_lines.to_string().len().max(2) as f32;
+        let gutter_width = (digits + 2.0) * (font_size * 0.62);
+
+        RenderFrame {
+            lines,
+            total_lines,
+            first_visible_line,
+            cursor_line: Some(cursor_line),
+            cursor_byte_in_line,
+            selection,
+            scroll_x: scroll_x.max(0.0),
+            scroll_y: clamped_scroll_y,
+            line_height,
+            font_size,
+            gutter_width,
+            ..RenderFrame::default()
+        }
+    }
+
     fn utf16_to_byte(&self, utf16_offset: usize) -> Result<usize, DocumentError> {
         let len_utf16 = self.len_utf16();
         let char_idx = self.buffer.rope.try_utf16_cu_to_char(utf16_offset).map_err(|_| {
@@ -729,6 +880,16 @@ fn point_at_rope(rope: &Rope, byte_offset: usize) -> Point {
     Point {
         row,
         column: byte_offset - line_start_byte,
+    }
+}
+
+fn highlight_color(kind: HighlightKind) -> RgbaColor {
+    match kind {
+        HighlightKind::Key => RgbaColor::new(198, 120, 221, 255),
+        HighlightKind::String => RgbaColor::new(152, 195, 121, 255),
+        HighlightKind::Number => RgbaColor::new(209, 154, 102, 255),
+        HighlightKind::Constant => RgbaColor::new(224, 108, 117, 255),
+        HighlightKind::Comment => RgbaColor::new(127, 132, 142, 255),
     }
 }
 
@@ -974,5 +1135,20 @@ mod tests {
         let (before, after) = doc.slice_around_cursor_utf16(4, 3);
         assert_eq!(before, "o 🦀");
         assert_eq!(after, " wo");
+    }
+
+    #[test]
+    fn editor_document_builds_viewport_render_frame_and_deletes_surrounding() {
+        let mut doc = EditorDocument::from_text("{\n  \"a\": 1,\n  \"b\": 2\n}").unwrap();
+        let frame = doc.build_render_frame(0.0, 0.0, 200.0, 2.0);
+        assert_eq!(frame.total_lines, 4);
+        assert_eq!(frame.first_visible_line, 0);
+        assert!(!frame.lines.is_empty());
+        assert_eq!(frame.lines[1].text, "  \"a\": 1,");
+        assert!(!frame.lines[1].spans.is_empty());
+
+        doc.set_cursor_utf16(5).unwrap();
+        assert!(doc.delete_surrounding_utf16(1, 0).unwrap());
+        assert_eq!(doc.text(), "{\n  \"\": 1,\n  \"b\": 2\n}");
     }
 }

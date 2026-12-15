@@ -1,0 +1,957 @@
+use bytemuck::{Pod, Zeroable};
+use cosmic_text::{
+    Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
+};
+use shared_abi::{RenderFrame, RgbaColor};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use wgpu::util::DeviceExt;
+
+const ATLAS_SIZE: u32 = 1024;
+const MODE_SOLID: u32 = 0;
+const MODE_GLYPH_MASK: u32 = 1;
+const MODE_GLYPH_COLOR: u32 = 2;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AndroidWindowPtr {
+    raw: NonNull<c_void>,
+}
+
+unsafe impl Send for AndroidWindowPtr {}
+unsafe impl Sync for AndroidWindowPtr {}
+
+impl AndroidWindowPtr {
+    /// # Safety
+    /// Caller must transfer an owned `ANativeWindow*` reference (acquired via
+    /// `ANativeWindow_fromSurface` or `ANativeWindow_acquire`).
+    pub unsafe fn from_raw(ptr: *mut c_void) -> Option<Self> {
+        NonNull::new(ptr).map(|raw| Self { raw })
+    }
+
+    pub fn as_ptr(self) -> *mut c_void {
+        self.raw.as_ptr()
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+    color: [f32; 4],
+    mode: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ScreenUniform {
+    screen_size: [f32; 2],
+    _pad: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedGlyph {
+    uv_min: [f32; 2],
+    uv_max: [f32; 2],
+    size: [f32; 2],
+    offset: [f32; 2],
+    is_color: bool,
+}
+
+struct ShelfAtlas {
+    width: u32,
+    height: u32,
+    cursor_x: u32,
+    cursor_y: u32,
+    row_height: u32,
+    entries: HashMap<CacheKey, CachedGlyph>,
+}
+
+impl ShelfAtlas {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            cursor_x: 1,
+            cursor_y: 1,
+            row_height: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.cursor_x = 1;
+        self.cursor_y = 1;
+        self.row_height = 0;
+        self.entries.clear();
+    }
+
+    fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        if w == 0 || h == 0 || w + 2 > self.width || h + 2 > self.height {
+            return None;
+        }
+        if self.cursor_x + w + 1 > self.width {
+            self.cursor_x = 1;
+            self.cursor_y += self.row_height + 1;
+            self.row_height = 0;
+        }
+        if self.cursor_y + h + 1 > self.height {
+            return None;
+        }
+        let pos = (self.cursor_x, self.cursor_y);
+        self.cursor_x += w + 1;
+        self.row_height = self.row_height.max(h);
+        Some(pos)
+    }
+}
+
+enum RenderCommand {
+    AttachAndroidWindow {
+        window: AndroidWindowPtr,
+        width: u32,
+        height: u32,
+    },
+    Resize {
+        width: u32,
+        height: u32,
+    },
+    Render(RenderFrame),
+    DetachSurface(Arc<(Mutex<bool>, Condvar)>),
+    Shutdown(Arc<(Mutex<bool>, Condvar)>),
+}
+
+pub struct RenderEngine {
+    sender: Sender<RenderCommand>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RenderEngine {
+    pub fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("devsuite-render".to_owned())
+            .spawn(move || render_loop(receiver))
+            .expect("failed to spawn render thread");
+        Self {
+            sender,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn attach_android_window(&self, window: AndroidWindowPtr, width: u32, height: u32) {
+        let _ = self.sender.send(RenderCommand::AttachAndroidWindow {
+            window,
+            width,
+            height,
+        });
+    }
+
+    pub fn resize(&self, width: u32, height: u32) {
+        let _ = self.sender.send(RenderCommand::Resize { width, height });
+    }
+
+    pub fn submit_frame(&self, frame: RenderFrame) {
+        let _ = self.sender.send(RenderCommand::Render(frame));
+    }
+
+    pub fn detach_surface_sync(&self) {
+        let signal = Arc::new((Mutex::new(false), Condvar::new()));
+        if self
+            .sender
+            .send(RenderCommand::DetachSurface(Arc::clone(&signal)))
+            .is_ok()
+        {
+            let (lock, cvar) = &*signal;
+            let mut done = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*done {
+                done = cvar
+                    .wait(done)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+    }
+}
+
+impl Default for RenderEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for RenderEngine {
+    fn drop(&mut self) {
+        let signal = Arc::new((Mutex::new(false), Condvar::new()));
+        if self
+            .sender
+            .send(RenderCommand::Shutdown(Arc::clone(&signal)))
+            .is_ok()
+        {
+            let (lock, cvar) = &*signal;
+            let mut done = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*done {
+                done = cvar
+                    .wait(done)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct GpuSurfaceState {
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    screen_buffer: wgpu::Buffer,
+    screen_bind_group: wgpu::BindGroup,
+    atlas_texture: wgpu::Texture,
+    atlas_bind_group: wgpu::BindGroup,
+    atlas: ShelfAtlas,
+    window: Option<AndroidWindowPtr>,
+}
+
+impl GpuSurfaceState {
+    fn release_window(&mut self) {
+        #[cfg(target_os = "android")]
+        if let Some(window) = self.window.take() {
+            unsafe {
+                ndk_sys::ANativeWindow_release(window.as_ptr().cast());
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.window = None;
+        }
+    }
+}
+
+impl Drop for GpuSurfaceState {
+    fn drop(&mut self) {
+        self.release_window();
+    }
+}
+
+fn create_font_system() -> FontSystem {
+    let mut font_system = FontSystem::new();
+    #[cfg(target_os = "android")]
+    {
+        const ANDROID_FONT_PATHS: &[&str] = &[
+            "/system/fonts/DroidSansMono.ttf",
+            "/system/fonts/NotoSansMono-Regular.ttf",
+            "/system/fonts/RobotoMono-Regular.ttf",
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/fonts/NotoColorEmoji.ttf",
+        ];
+        for path in ANDROID_FONT_PATHS {
+            let _ = font_system.db_mut().load_font_file(path);
+        }
+    }
+    font_system
+}
+
+fn render_loop(receiver: Receiver<RenderCommand>) {
+    let mut font_system = create_font_system();
+    let mut swash_cache = SwashCache::new();
+    let mut gpu: Option<GpuSurfaceState> = None;
+    let mut latest_frame: Option<RenderFrame> = None;
+
+    while let Ok(cmd) = receiver.recv() {
+        let mut pending = vec![cmd];
+        while let Ok(next) = receiver.try_recv() {
+            pending.push(next);
+        }
+
+        let mut should_draw = false;
+        for item in pending {
+            match item {
+                RenderCommand::AttachAndroidWindow {
+                    window,
+                    width,
+                    height,
+                } => {
+                    drop(gpu.take());
+                    gpu = init_android_gpu(window, width.max(1), height.max(1));
+                    should_draw = true;
+                }
+                RenderCommand::Resize { width, height } => {
+                    if let Some(state) = gpu.as_mut() {
+                        let w = width.max(1);
+                        let h = height.max(1);
+                        if state.config.width != w || state.config.height != h {
+                            state.config.width = w;
+                            state.config.height = h;
+                            state.surface.configure(&state.device, &state.config);
+                            should_draw = true;
+                        }
+                    }
+                }
+                RenderCommand::Render(frame) => {
+                    latest_frame = Some(frame);
+                    should_draw = true;
+                }
+                RenderCommand::DetachSurface(signal) => {
+                    drop(gpu.take());
+                    notify_signal(&signal);
+                }
+                RenderCommand::Shutdown(signal) => {
+                    drop(gpu.take());
+                    notify_signal(&signal);
+                    return;
+                }
+            }
+        }
+
+        if should_draw {
+            if let (Some(state), Some(frame)) = (gpu.as_mut(), latest_frame.as_ref()) {
+                draw_frame(state, &mut font_system, &mut swash_cache, frame);
+            }
+        }
+    }
+}
+
+fn notify_signal(signal: &Arc<(Mutex<bool>, Condvar)>) {
+    let (lock, cvar) = &**signal;
+    let mut done = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *done = true;
+    cvar.notify_all();
+}
+
+#[cfg(target_os = "android")]
+fn init_android_gpu(
+    window: AndroidWindowPtr,
+    width: u32,
+    height: u32,
+) -> Option<GpuSurfaceState> {
+    use raw_window_handle::{
+        AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
+    };
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        ..Default::default()
+    });
+
+    let non_null = NonNull::new(window.as_ptr())?;
+    let raw_window = RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(non_null));
+    let raw_display = RawDisplayHandle::Android(raw_window_handle::AndroidDisplayHandle::new());
+
+    let surface = unsafe {
+        instance
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: raw_display,
+                raw_window_handle: raw_window,
+            })
+            .ok()?
+    };
+
+    build_gpu_state(instance, surface, width, height, Some(window))
+}
+
+#[cfg(not(target_os = "android"))]
+fn init_android_gpu(
+    window: AndroidWindowPtr,
+    _width: u32,
+    _height: u32,
+) -> Option<GpuSurfaceState> {
+    let _ = window;
+    None
+}
+
+fn build_gpu_state(
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    width: u32,
+    height: u32,
+    window: Option<AndroidWindowPtr>,
+) -> Option<GpuSurfaceState> {
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+    }))?;
+
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)).ok()?;
+
+    let caps = surface.get_capabilities(&adapter);
+    let format = caps
+        .formats
+        .iter()
+        .copied()
+        .find(|f| !f.is_srgb())
+        .unwrap_or(caps.formats[0]);
+
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width,
+        height,
+        present_mode: wgpu::PresentMode::Fifo,
+        alpha_mode: caps.alpha_modes[0],
+        view_formats: vec![],
+        desired_maximum_frame_latency: 2,
+    };
+    surface.configure(&device, &config);
+
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("devsuite-quad-shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+    });
+
+    let screen_uniform = ScreenUniform {
+        screen_size: [width as f32, height as f32],
+        _pad: [0.0, 0.0],
+    };
+    let screen_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("screen-uniform"),
+        contents: bytemuck::bytes_of(&screen_uniform),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+
+    let screen_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("screen-bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let screen_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("screen-bg"),
+        layout: &screen_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: screen_buffer.as_entire_binding(),
+        }],
+    });
+
+    let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("glyph-atlas"),
+        size: wgpu::Extent3d {
+            width: ATLAS_SIZE,
+            height: ATLAS_SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let atlas_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("atlas-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let atlas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("atlas-bg"),
+        layout: &atlas_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&atlas_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&atlas_sampler),
+            },
+        ],
+    });
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("devsuite-pipeline-layout"),
+        bind_group_layouts: &[&screen_bgl, &atlas_bgl],
+        push_constant_ranges: &[],
+    });
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("devsuite-pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        offset: 0,
+                        shader_location: 0,
+                        format: wgpu::VertexFormat::Float32x2,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 8,
+                        shader_location: 1,
+                        format: wgpu::VertexFormat::Float32x2,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 16,
+                        shader_location: 2,
+                        format: wgpu::VertexFormat::Float32x4,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 32,
+                        shader_location: 3,
+                        format: wgpu::VertexFormat::Uint32,
+                    },
+                ],
+            }],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+
+    Some(GpuSurfaceState {
+        instance,
+        surface,
+        device,
+        queue,
+        config,
+        pipeline,
+        screen_buffer,
+        screen_bind_group,
+        atlas_texture,
+        atlas_bind_group,
+        atlas: ShelfAtlas::new(ATLAS_SIZE, ATLAS_SIZE),
+        window,
+    })
+}
+
+fn push_quad(
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    uv_min: [f32; 2],
+    uv_max: [f32; 2],
+    color: [f32; 4],
+    mode: u32,
+) {
+    let base = vertices.len() as u32;
+    vertices.extend_from_slice(&[
+        Vertex {
+            pos: [x, y],
+            uv: [uv_min[0], uv_min[1]],
+            color,
+            mode,
+        },
+        Vertex {
+            pos: [x + w, y],
+            uv: [uv_max[0], uv_min[1]],
+            color,
+            mode,
+        },
+        Vertex {
+            pos: [x + w, y + h],
+            uv: [uv_max[0], uv_max[1]],
+            color,
+            mode,
+        },
+        Vertex {
+            pos: [x, y + h],
+            uv: [uv_min[0], uv_max[1]],
+            color,
+            mode,
+        },
+    ]);
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+fn draw_frame(
+    state: &mut GpuSurfaceState,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    frame: &RenderFrame,
+) {
+    let output = match state.surface.get_current_texture() {
+        Ok(tex) => tex,
+        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+            state.surface.configure(&state.device, &state.config);
+            return;
+        }
+        Err(_) => return,
+    };
+
+    let screen_w = state.config.width as f32;
+    let screen_h = state.config.height as f32;
+    let uniform = ScreenUniform {
+        screen_size: [screen_w, screen_h],
+        _pad: [0.0, 0.0],
+    };
+    state
+        .queue
+        .write_buffer(&state.screen_buffer, 0, bytemuck::bytes_of(&uniform));
+
+    let mut vertices = Vec::with_capacity(2048);
+    let mut indices = Vec::with_capacity(3072);
+
+    // Gutter background
+    push_quad(
+        &mut vertices,
+        &mut indices,
+        0.0,
+        0.0,
+        frame.gutter_width,
+        screen_h,
+        [0.0, 0.0],
+        [0.0, 0.0],
+        frame.gutter_background.to_normalized_f32(),
+        MODE_SOLID,
+    );
+
+    let metrics = Metrics::new(frame.font_size, frame.line_height);
+    let attrs = Attrs::new().family(Family::Monospace);
+    let text_origin_x = frame.gutter_width + (frame.font_size * 0.5) - frame.scroll_x;
+
+    for line in &frame.lines {
+        let line_idx = line.line_number.saturating_sub(1);
+        let y_top = (line_idx as f32) * frame.line_height - frame.scroll_y;
+        if y_top + frame.line_height < 0.0 || y_top > screen_h {
+            continue;
+        }
+
+        // Line number in gutter
+        let num_str = line.line_number.to_string();
+        draw_text_run(
+            state,
+            font_system,
+            swash_cache,
+            &mut vertices,
+            &mut indices,
+            &num_str,
+            metrics,
+            attrs,
+            &[],
+            frame.gutter_text,
+            frame.font_size * 0.4,
+            y_top,
+        );
+
+        // Code line
+        let cursor_x_offset = draw_text_run(
+            state,
+            font_system,
+            swash_cache,
+            &mut vertices,
+            &mut indices,
+            &line.text,
+            metrics,
+            attrs,
+            &line.spans,
+            frame.default_text,
+            text_origin_x,
+            y_top,
+        );
+
+        if frame.cursor_line == Some(line_idx) {
+            let caret_x = if frame.cursor_byte_in_line == 0 {
+                text_origin_x
+            } else {
+                cursor_x_offset
+                    .get(frame.cursor_byte_in_line.min(line.text.len()))
+                    .copied()
+                    .unwrap_or(text_origin_x)
+            };
+            push_quad(
+                &mut vertices,
+                &mut indices,
+                caret_x,
+                y_top + (frame.line_height * 0.1),
+                (frame.font_size * 0.08).max(2.0),
+                frame.line_height * 0.8,
+                [0.0, 0.0],
+                [0.0, 0.0],
+                frame.cursor_color.to_normalized_f32(),
+                MODE_SOLID,
+            );
+        }
+    }
+
+    let view = output
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = state
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("devsuite-encoder"),
+        });
+
+    let bg = frame.background.to_normalized_f32();
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("devsuite-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: f64::from(bg[0]),
+                        g: f64::from(bg[1]),
+                        b: f64::from(bg[2]),
+                        a: f64::from(bg[3]),
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        if !indices.is_empty() {
+            let vbuf = state
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("quad-vbuf"),
+                    contents: bytemuck::cast_slice(&vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            let ibuf = state
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("quad-ibuf"),
+                    contents: bytemuck::cast_slice(&indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+
+            pass.set_pipeline(&state.pipeline);
+            pass.set_bind_group(0, &state.screen_bind_group, &[]);
+            pass.set_bind_group(1, &state.atlas_bind_group, &[]);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
+        }
+    }
+
+    state.queue.submit(Some(encoder.finish()));
+    output.present();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_run(
+    state: &mut GpuSurfaceState,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    text: &str,
+    metrics: Metrics,
+    attrs: Attrs<'_>,
+    spans: &[shared_abi::StyledSpan],
+    default_color: RgbaColor,
+    origin_x: f32,
+    origin_y: f32,
+) -> HashMap<usize, f32> {
+    let mut byte_x_map = HashMap::new();
+    byte_x_map.insert(0, origin_x);
+    if text.is_empty() {
+        return byte_x_map;
+    }
+
+    let mut buffer = Buffer::new(font_system, metrics);
+    buffer.set_size(font_system, None, None);
+    buffer.set_text(font_system, text, attrs, Shaping::Advanced);
+    buffer.shape_until_scroll(font_system, false);
+
+    for run in buffer.layout_runs() {
+        for glyph in run.glyphs {
+            let color = span_color_for_byte(spans, glyph.start, default_color);
+            let x_pos = origin_x + glyph.x;
+            byte_x_map.insert(glyph.end, x_pos + glyph.w);
+
+            let physical = glyph.physical((origin_x, origin_y + run.line_y), 1.0);
+            if let Some(entry) = ensure_glyph(state, font_system, swash_cache, physical.cache_key) {
+                let mode = if entry.is_color {
+                    MODE_GLYPH_COLOR
+                } else {
+                    MODE_GLYPH_MASK
+                };
+                push_quad(
+                    vertices,
+                    indices,
+                    physical.x as f32 + entry.offset[0],
+                    physical.y as f32 - entry.offset[1],
+                    entry.size[0],
+                    entry.size[1],
+                    entry.uv_min,
+                    entry.uv_max,
+                    color.to_normalized_f32(),
+                    mode,
+                );
+            }
+        }
+    }
+
+    byte_x_map
+}
+
+fn span_color_for_byte(
+    spans: &[shared_abi::StyledSpan],
+    byte_offset: usize,
+    default_color: RgbaColor,
+) -> RgbaColor {
+    spans
+        .iter()
+        .find(|s| byte_offset >= s.start_byte && byte_offset < s.end_byte)
+        .map_or(default_color, |s| s.color)
+}
+
+fn ensure_glyph(
+    state: &mut GpuSurfaceState,
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    key: CacheKey,
+) -> Option<CachedGlyph> {
+    if let Some(&entry) = state.atlas.entries.get(&key) {
+        return Some(entry);
+    }
+
+    let image = swash_cache.get_image_uncached(font_system, key)?;
+    let w = image.placement.width;
+    let h = image.placement.height;
+    if w == 0 || h == 0 {
+        return None;
+    }
+
+    let (ax, ay) = match state.atlas.allocate(w, h) {
+        Some(pos) => pos,
+        None => {
+            state.atlas.clear();
+            state.atlas.allocate(w, h)?
+        }
+    };
+
+    let (rgba, is_color) = match image.content {
+        SwashContent::Mask => {
+            let mut buf = Vec::with_capacity((w * h * 4) as usize);
+            for alpha in image.data {
+                buf.extend_from_slice(&[255, 255, 255, alpha]);
+            }
+            (buf, false)
+        }
+        SwashContent::Color => (image.data, true),
+        SwashContent::SubpixelMask => {
+            let mut buf = Vec::with_capacity((w * h * 4) as usize);
+            for chunk in image.data.chunks_exact(3) {
+                let alpha = chunk[0].max(chunk[1]).max(chunk[2]);
+                buf.extend_from_slice(&[chunk[0], chunk[1], chunk[2], alpha]);
+            }
+            (buf, false)
+        }
+    };
+
+    state.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &state.atlas_texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: ax, y: ay, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 4),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+
+    let entry = CachedGlyph {
+        uv_min: [ax as f32 / ATLAS_SIZE as f32, ay as f32 / ATLAS_SIZE as f32],
+        uv_max: [
+            (ax + w) as f32 / ATLAS_SIZE as f32,
+            (ay + h) as f32 / ATLAS_SIZE as f32,
+        ],
+        size: [w as f32, h as f32],
+        offset: [image.placement.left as f32, image.placement.top as f32],
+        is_color,
+    };
+    state.atlas.entries.insert(key, entry);
+    Some(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RenderEngine, ShelfAtlas};
+    use shared_abi::RenderFrame;
+
+    #[test]
+    fn shelf_atlas_packs_glyphs_and_clears_when_full() {
+        let mut atlas = ShelfAtlas::new(32, 32);
+        let a = atlas.allocate(10, 10).unwrap();
+        let b = atlas.allocate(10, 12).unwrap();
+        let c = atlas.allocate(10, 10).unwrap();
+        assert_eq!(a, (1, 1));
+        assert_eq!(b, (12, 1));
+        assert_eq!(c, (1, 14));
+        assert!(atlas.allocate(20, 20).is_none());
+
+        atlas.clear();
+        assert_eq!(atlas.allocate(20, 20), Some((1, 1)));
+    }
+
+    #[test]
+    fn render_engine_accepts_frames_and_detaches_cleanly() {
+        let engine = RenderEngine::new();
+        engine.resize(1080, 1920);
+        engine.submit_frame(RenderFrame::default());
+        engine.detach_surface_sync();
+    }
+}

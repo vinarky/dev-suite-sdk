@@ -1,142 +1,248 @@
 package dev.vinarky.devsuite.editor
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
+import android.text.InputType
 import android.util.AttributeSet
-import android.util.TypedValue
-import android.view.View
+import android.view.GestureDetector
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.OverScroller
 import dev.vinarky.devsuite.core.EditorNativeHandle
 
 class EditorView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-) : View(context, attrs), AutoCloseable {
+) : SurfaceView(context, attrs), SurfaceHolder.Callback, AutoCloseable {
+
     private val editor = EditorNativeHandle.create()
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.DKGRAY
-        textSize = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_SP,
-            14f,
-            resources.displayMetrics,
-        )
+    private val scroller = OverScroller(context)
+    private var lastFlingX = 0
+    private var lastFlingY = 0
+    private var composingStartUtf16 = -1
+    private var composingEndUtf16 = -1
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean {
+                if (!scroller.isFinished) {
+                    scroller.abortAnimation()
+                }
+                return true
+            }
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                clearComposingRange()
+                editor.tapAt(e.x, e.y)
+                requestFocus()
+                showSoftInput()
+                return true
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float,
+            ): Boolean {
+                editor.scrollBy(distanceX, distanceY)
+                return true
+            }
+
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float,
+            ): Boolean {
+                lastFlingX = 0
+                lastFlingY = 0
+                scroller.fling(
+                    0,
+                    0,
+                    (-velocityX).toInt(),
+                    (-velocityY).toInt(),
+                    -50_000,
+                    50_000,
+                    -200_000,
+                    200_000,
+                )
+                postOnAnimation(flingRunnable)
+                return true
+            }
+        },
+    )
+
+    private val flingRunnable = object : Runnable {
+        override fun run() {
+            if (!scroller.computeScrollOffset()) return
+            val dx = (scroller.currX - lastFlingX).toFloat()
+            val dy = (scroller.currY - lastFlingY).toFloat()
+            lastFlingX = scroller.currX
+            lastFlingY = scroller.currY
+            if (dx != 0f || dy != 0f) {
+                editor.scrollBy(dx, dy)
+            }
+            if (!scroller.isFinished) {
+                postOnAnimation(this)
+            }
+        }
     }
 
-    var text: String = ""
-        private set
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        holder.addCallback(this)
+    }
 
-    var highlights: List<SyntaxHighlightSpan> = emptyList()
-        private set
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        val width = width.coerceAtLeast(1)
+        val height = height.coerceAtLeast(1)
+        editor.attachSurface(holder.surface, width, height, resources.displayMetrics.density)
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        editor.resizeSurface(width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        removeCallbacks(flingRunnable)
+        scroller.abortAnimation()
+        editor.detachSurface()
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        return NativeInputConnection()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+    }
 
     fun setText(source: String): Boolean {
-        if (!editor.setText(source)) return false
-
-        syncFromNative()
-        return true
+        clearComposingRange()
+        return editor.setText(source)
     }
 
     fun replaceText(startUtf16: Int, endUtf16: Int, replacement: String): Boolean {
-        if (!editor.replaceUtf16(startUtf16, endUtf16, replacement)) {
-            return false
-        }
-
-        syncFromNative()
-        return true
+        clearComposingRange()
+        return editor.replaceUtf16(startUtf16, endUtf16, replacement)
     }
 
     fun undo(): Boolean {
-        if (!editor.undo()) return false
-
-        syncFromNative()
-        return true
+        clearComposingRange()
+        return editor.undo()
     }
 
     fun redo(): Boolean {
-        if (!editor.redo()) return false
-
-        syncFromNative()
-        return true
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-
-        val lineHeight = textPaint.textSize * 1.4f
-        var lineStart = 0
-        var baseline = paddingTop + textPaint.textSize
-        while (lineStart <= text.length) {
-            val newline = text.indexOf('\n', lineStart)
-            val lineEnd = if (newline == -1) text.length else newline
-            drawLine(canvas, lineStart, lineEnd, baseline)
-            if (newline == -1) break
-            lineStart = newline + 1
-            baseline += lineHeight
-        }
+        clearComposingRange()
+        return editor.redo()
     }
 
     override fun close() {
+        removeCallbacks(flingRunnable)
         editor.close()
     }
 
-    private fun syncFromNative() {
-        text = editor.getText()
-        updateHighlights()
-        invalidate()
+    private fun clearComposingRange() {
+        composingStartUtf16 = -1
+        composingEndUtf16 = -1
     }
 
-    private fun updateHighlights() {
-        val values = editor.highlights()
-        highlights = values.asList()
-            .chunked(3)
-            .filter { it.size == 3 && it[0] >= 0 && it[1] >= it[0] && it[1] <= text.length }
-            .mapNotNull { values ->
-                SyntaxHighlightKind.fromNative(values[2])?.let {
-                    SyntaxHighlightSpan(values[0], values[1], it)
+    private fun showSoftInput() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private inner class NativeInputConnection : BaseInputConnection(this, true) {
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            val committed = text?.toString().orEmpty()
+            val start = if (composingStartUtf16 >= 0) composingStartUtf16 else editor.getCursorUtf16()
+            val end = if (composingEndUtf16 >= start) composingEndUtf16 else start
+            clearComposingRange()
+            return editor.replaceUtf16(start, end, committed)
+        }
+
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            val composing = text?.toString().orEmpty()
+            val start = if (composingStartUtf16 >= 0) composingStartUtf16 else editor.getCursorUtf16()
+            val end = if (composingEndUtf16 >= start) composingEndUtf16 else start
+            if (!editor.replaceUtf16(start, end, composing)) return false
+            if (composing.isEmpty()) {
+                clearComposingRange()
+            } else {
+                composingStartUtf16 = start
+                composingEndUtf16 = start + composing.length
+            }
+            return true
+        }
+
+        override fun finishComposingText(): Boolean {
+            clearComposingRange()
+            return true
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            clearComposingRange()
+            return editor.deleteSurroundingUtf16(
+                beforeLength.coerceAtLeast(0),
+                afterLength.coerceAtLeast(0),
+            )
+        }
+
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence =
+            editor.getTextBeforeCursor(n.coerceIn(0, 1024))
+
+        override fun getTextAfterCursor(n: Int, flags: Int): CharSequence =
+            editor.getTextAfterCursor(n.coerceIn(0, 1024))
+
+        override fun getSelectedText(flags: Int): CharSequence? =
+            editor.getSelectedText().ifEmpty { null }
+
+        override fun setSelection(start: Int, end: Int): Boolean {
+            clearComposingRange()
+            return editor.setSelectionUtf16(start, end)
+        }
+
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText {
+            val before = editor.getTextBeforeCursor(256)
+            val after = editor.getTextAfterCursor(256)
+            return ExtractedText().apply {
+                text = before + after
+                startOffset = 0
+                selectionStart = before.length
+                selectionEnd = before.length
+            }
+        }
+
+        override fun sendKeyEvent(event: KeyEvent): Boolean {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DEL -> return deleteSurroundingText(1, 0)
+                    KeyEvent.KEYCODE_ENTER -> return commitText("\n", 1)
+                    else -> {
+                        val unicode = event.unicodeChar
+                        if (unicode > 0) {
+                            return commitText(String(Character.toChars(unicode)), 1)
+                        }
+                    }
                 }
             }
-    }
-
-    private fun drawLine(canvas: Canvas, start: Int, end: Int, baseline: Float) {
-        var cursor = start
-        var x = paddingLeft.toFloat()
-        for (span in highlights) {
-            if (span.end <= start) continue
-            if (span.start >= end) break
-
-            val spanStart = maxOf(start, span.start)
-            val spanEnd = minOf(end, span.end)
-            if (spanStart > cursor) {
-                canvas.drawText(text, cursor, spanStart, x, baseline, textPaint)
-                x += textPaint.measureText(text, cursor, spanStart)
-            }
-
-            val originalColor = textPaint.color
-            textPaint.color = span.kind.color
-            canvas.drawText(text, spanStart, spanEnd, x, baseline, textPaint)
-            x += textPaint.measureText(text, spanStart, spanEnd)
-            textPaint.color = originalColor
-            cursor = spanEnd
+            return super.sendKeyEvent(event)
         }
-
-        if (cursor < end) {
-            canvas.drawText(text, cursor, end, x, baseline, textPaint)
-        }
-    }
-}
-
-data class SyntaxHighlightSpan(val start: Int, val end: Int, val kind: SyntaxHighlightKind)
-
-enum class SyntaxHighlightKind(val nativeValue: Int, val color: Int) {
-    KEY(1, Color.rgb(156, 39, 176)),
-    STRING(2, Color.rgb(46, 125, 50)),
-    NUMBER(3, Color.rgb(21, 101, 192)),
-    CONSTANT(4, Color.rgb(198, 40, 40)),
-    COMMENT(5, Color.GRAY),
-    ;
-
-    companion object {
-        fun fromNative(value: Int): SyntaxHighlightKind? =
-            entries.firstOrNull { it.nativeValue == value }
     }
 }

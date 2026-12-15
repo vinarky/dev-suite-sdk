@@ -1,7 +1,9 @@
 [workspace]
 members = [
     "shared-abi",
+    "render-core",
     "editor-core",
     "editor-jni",
+    "suite-jni",
 ]
 resolver = "2"
