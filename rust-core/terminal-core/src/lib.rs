@@ -28,6 +28,9 @@ pub struct TerminalEmulator {
     cols: usize,
     rows: usize,
     grid: Vec<Vec<TerminalCell>>,
+    alt_saved_grid: Option<Vec<Vec<TerminalCell>>>,
+    alt_saved_cursor: (usize, usize),
+    in_alt_screen: bool,
     scrollback: VecDeque<Vec<TerminalCell>>,
     cursor_row: usize,
     cursor_col: usize,
@@ -48,6 +51,9 @@ impl TerminalEmulator {
             cols,
             rows,
             grid: vec![vec![TerminalCell::default(); cols]; rows],
+            alt_saved_grid: None,
+            alt_saved_cursor: (0, 0),
+            in_alt_screen: false,
             scrollback: VecDeque::new(),
             cursor_row: 0,
             cursor_col: 0,
@@ -244,7 +250,9 @@ impl TerminalEmulator {
             self.cursor_row += 1;
         } else {
             let top = self.grid.remove(0);
-            self.push_scrollback(top);
+            if !self.in_alt_screen {
+                self.push_scrollback(top);
+            }
             self.grid.push(vec![TerminalCell::default(); self.cols]);
         }
     }
@@ -349,8 +357,33 @@ impl Perform for TerminalEmulator {
         }
     }
 
-    fn csi_dispatch(&mut self, params: &Params, _intermediates: &[u8], _ignore: bool, action: char) {
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
         let first = params.iter().next().and_then(|p| p.first().copied()).unwrap_or(0);
+        if intermediates == b"?" {
+            match (action, first) {
+                ('h', 1049 | 47 | 1047) if !self.in_alt_screen => {
+                    self.alt_saved_grid = Some(self.grid.clone());
+                    self.alt_saved_cursor = (self.cursor_row, self.cursor_col);
+                    for row in &mut self.grid {
+                        row.fill(TerminalCell::default());
+                    }
+                    self.cursor_row = 0;
+                    self.cursor_col = 0;
+                    self.in_alt_screen = true;
+                }
+                ('l', 1049 | 47 | 1047) if self.in_alt_screen => {
+                    if let Some(saved) = self.alt_saved_grid.take() {
+                        self.grid = saved;
+                        self.resize(self.cols, self.rows);
+                    }
+                    self.cursor_row = self.alt_saved_cursor.0.min(self.rows - 1);
+                    self.cursor_col = self.alt_saved_cursor.1.min(self.cols - 1);
+                    self.in_alt_screen = false;
+                }
+                _ => {}
+            }
+            return;
+        }
         match action {
             'A' => self.cursor_row = self.cursor_row.saturating_sub(first.max(1) as usize),
             'B' => self.cursor_row = (self.cursor_row + first.max(1) as usize).min(self.rows - 1),
@@ -860,5 +893,12 @@ mod tests {
 
         let mgr = TerminalManager::new();
         assert_eq!(mgr.session_count(), 0);
+
+        let mut alt = TerminalEmulator::new(16, 2);
+        alt.feed_bytes(b"primary");
+        alt.feed_bytes(b"\x1b[?1049hALT");
+        assert_eq!(alt.line_text(0).unwrap().trim_end(), "ALT");
+        alt.feed_bytes(b"\x1b[?1049l");
+        assert_eq!(alt.line_text(0).unwrap().trim_end(), "primary");
     }
 }

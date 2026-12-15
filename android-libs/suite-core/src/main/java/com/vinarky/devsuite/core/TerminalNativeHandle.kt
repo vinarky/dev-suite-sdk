@@ -36,6 +36,14 @@ class TerminalNativeHandle private constructor(
     }
 
     @Synchronized
+    fun setFontScale(scale: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSetFontScale(handle, scale)
+        }
+    }
+
+    @Synchronized
     fun setFocused(focused: Boolean) {
         val handle = pointer
         if (handle != 0L) {
@@ -110,6 +118,7 @@ class TerminalNativeHandle private constructor(
     )
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
+    private external fun nativeSetFontScale(pointer: Long, scale: Float)
     private external fun nativeSetFocused(pointer: Long, focused: Boolean)
     private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
     private external fun nativeSetThemeJson(pointer: Long, json: String): Boolean

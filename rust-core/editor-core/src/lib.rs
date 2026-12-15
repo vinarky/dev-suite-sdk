@@ -1,9 +1,12 @@
-pub use shared_abi::{NativeHandle, RenderFrame, RenderLine, RgbaColor, StyledSpan, SuiteTheme};
+pub use shared_abi::{
+    DiagnosticSpan, FoldIndicator, NativeHandle, RenderFrame, RenderLine, RgbaColor, StyledSpan,
+    SuiteTheme,
+};
 
 use libloading::Library;
 use regex::Regex;
 use ropey::Rope;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -299,19 +302,22 @@ pub struct LanguageRegistry {
 
 impl LanguageRegistry {
     pub fn new() -> Self {
-        let mut registry = Self::default();
-        registry.register_builtin_json();
-        registry
+        Self::default()
     }
 
-    pub fn register_builtin_json(&mut self) {
-        let language: Language = tree_sitter_json::LANGUAGE.into();
+    #[cfg(test)]
+    pub fn register_test_language(
+        &mut self,
+        name: &str,
+        language: Language,
+        highlights_scm: &str,
+    ) {
         self.languages.insert(
-            "json".to_owned(),
+            name.trim().to_lowercase(),
             RegisteredLanguage {
                 _library: None,
                 language,
-                highlights_scm: JSON_HIGHLIGHTS_QUERY.to_owned(),
+                highlights_scm: highlights_scm.to_owned(),
             },
         );
     }
@@ -539,6 +545,9 @@ pub struct EditorDocument {
     cursor_byte: usize,
     extra_cursors_byte: Vec<usize>,
     selection_anchor_byte: Option<usize>,
+    diagnostics: Vec<DiagnosticSpan>,
+    folded_lines: HashSet<usize>,
+    soft_wrap: bool,
 }
 
 impl EditorDocument {
@@ -547,7 +556,7 @@ impl EditorDocument {
     }
 
     pub fn from_text(text: &str) -> Result<Self, SyntaxError> {
-        Self::from_text_with_language(text, "json")
+        Self::from_text_with_language(text, "plaintext")
     }
 
     pub fn from_text_with_language(
@@ -578,7 +587,56 @@ impl EditorDocument {
             cursor_byte: 0,
             extra_cursors_byte: Vec::new(),
             selection_anchor_byte: None,
+            diagnostics: Vec::new(),
+            folded_lines: HashSet::new(),
+            soft_wrap: false,
         })
+    }
+
+    pub fn set_diagnostics(&mut self, diagnostics: Vec<DiagnosticSpan>) {
+        self.diagnostics = diagnostics;
+    }
+
+    pub fn diagnostics(&self) -> &[DiagnosticSpan] {
+        &self.diagnostics
+    }
+
+    pub fn set_soft_wrap(&mut self, soft_wrap: bool) {
+        self.soft_wrap = soft_wrap;
+    }
+
+    pub fn soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
+    pub fn toggle_fold(&mut self, line_zero_based: usize) -> bool {
+        let foldable = self.fold_ranges().iter().any(|&(s, _)| s == line_zero_based);
+        if !foldable {
+            return false;
+        }
+        if !self.folded_lines.remove(&line_zero_based) {
+            self.folded_lines.insert(line_zero_based);
+        }
+        true
+    }
+
+    pub fn completion_candidates(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut items = Vec::new();
+        let text = self.text();
+        for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if word.len() >= 2
+                && word.starts_with(prefix)
+                && word != prefix
+                && seen.insert(word.to_owned())
+            {
+                items.push(word.to_owned());
+                if items.len() >= limit {
+                    break;
+                }
+            }
+        }
+        items
     }
 
     pub fn set_theme(&mut self, theme: SuiteTheme) {
@@ -1187,7 +1245,24 @@ impl EditorDocument {
         });
 
         let digits = total_lines.to_string().len().max(2) as f32;
-        let gutter_width = (digits + 2.0) * (font_size * 0.62);
+        let gutter_width = (digits + 2.5) * (font_size * 0.62);
+
+        let fold_ranges = self.fold_ranges();
+        let folds = fold_ranges
+            .iter()
+            .filter(|&&(s, _)| s >= first_visible_line && s < last_visible_line)
+            .map(|&(s, _)| FoldIndicator {
+                line: s,
+                is_folded: self.folded_lines.contains(&s),
+            })
+            .collect();
+
+        let visible_diagnostics = self
+            .diagnostics
+            .iter()
+            .filter(|d| d.line >= first_visible_line && d.line < last_visible_line)
+            .cloned()
+            .collect();
 
         RenderFrame {
             lines,
@@ -1201,6 +1276,11 @@ impl EditorDocument {
             line_height,
             font_size,
             gutter_width,
+            indent_width: 2,
+            show_indent_guides: true,
+            soft_wrap: self.soft_wrap,
+            diagnostics: visible_diagnostics,
+            folds,
             background: self.theme.background,
             gutter_background: self.theme.gutter_background,
             gutter_text: self.theme.gutter_text,
@@ -1572,6 +1652,61 @@ pub struct SuiteCommandItem {
     pub shortcut: &'static str,
 }
 
+#[derive(Default)]
+pub struct EditorManager {
+    documents: HashMap<usize, EditorDocument>,
+    active_id: Option<usize>,
+    next_id: usize,
+}
+
+impl EditorManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn create_document(&mut self, text: &str, language: &str) -> Result<usize, SyntaxError> {
+        let doc = EditorDocument::from_text_with_language(text, language)?;
+        self.next_id += 1;
+        let id = self.next_id;
+        self.documents.insert(id, doc);
+        self.active_id = Some(id);
+        Ok(id)
+    }
+
+    pub fn switch_document(&mut self, id: usize) -> bool {
+        if self.documents.contains_key(&id) {
+            self.active_id = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn close_document(&mut self, id: usize) -> bool {
+        let removed = self.documents.remove(&id).is_some();
+        if self.active_id == Some(id) {
+            self.active_id = self.documents.keys().copied().min();
+        }
+        removed
+    }
+
+    pub fn active_id(&self) -> Option<usize> {
+        self.active_id
+    }
+
+    pub fn active_document(&self) -> Option<&EditorDocument> {
+        self.active_id.and_then(|id| self.documents.get(&id))
+    }
+
+    pub fn active_document_mut(&mut self) -> Option<&mut EditorDocument> {
+        self.active_id.and_then(|id| self.documents.get_mut(&id))
+    }
+
+    pub fn document_count(&self) -> usize {
+        self.documents.len()
+    }
+}
+
 const DEFAULT_COMMANDS: &[SuiteCommandItem] = &[
     SuiteCommandItem { id: "editor.undo", title: "Editor: Undo", shortcut: "Ctrl+Z" },
     SuiteCommandItem { id: "editor.redo", title: "Editor: Redo", shortcut: "Ctrl+Y" },
@@ -1780,6 +1915,12 @@ mod tests {
     #[test]
     fn editor_document_unifies_rope_undo_redo_and_incremental_highlights() {
         let mut doc = EditorDocument::from_text(r#"{"a":"🦀","n":1}"#).unwrap();
+        doc.registry.register_test_language(
+            "json",
+            tree_sitter_json::LANGUAGE.into(),
+            super::JSON_HIGHLIGHTS_QUERY,
+        );
+        doc.set_language("json").unwrap();
         assert_eq!(doc.len_utf16(), 16);
 
         // Replace `1` (at UTF-16 offset 14..15) with `42`
@@ -1838,6 +1979,12 @@ mod tests {
     #[test]
     fn editor_document_builds_viewport_render_frame_and_deletes_surrounding() {
         let mut doc = EditorDocument::from_text("{\n  \"a\": 1,\n  \"b\": 2\n}").unwrap();
+        doc.registry.register_test_language(
+            "json",
+            tree_sitter_json::LANGUAGE.into(),
+            super::JSON_HIGHLIGHTS_QUERY,
+        );
+        doc.set_language("json").unwrap();
         let frame = doc.build_render_frame(0.0, 0.0, 200.0, 2.0);
         assert_eq!(frame.total_lines, 4);
         assert_eq!(frame.first_visible_line, 0);
@@ -1851,13 +1998,20 @@ mod tests {
     }
 
     #[test]
-    fn editor_document_supports_plaintext_json_and_rejects_missing_dynamic_pack() {
-        let mut doc =
-            EditorDocument::from_text_with_language(r#"{"ok": true}"#, "json").unwrap();
+    fn editor_document_supports_plaintext_and_rejects_missing_dynamic_pack() {
+        let mut doc = EditorDocument::from_text(r#"{"ok": true}"#).unwrap();
+        assert_eq!(doc.language_name(), "plaintext");
+        assert!(doc.highlights().is_empty());
+
+        doc.registry.register_test_language(
+            "json",
+            tree_sitter_json::LANGUAGE.into(),
+            super::JSON_HIGHLIGHTS_QUERY,
+        );
+        doc.set_language("json").unwrap();
         assert!(!doc.highlights().is_empty());
 
         doc.set_language("plaintext").unwrap();
-        assert_eq!(doc.language_name(), "plaintext");
         assert!(doc.highlights().is_empty());
 
         let err = doc
@@ -1871,7 +2025,7 @@ mod tests {
         assert_eq!(err, SyntaxError::LanguageUnavailable);
 
         let registry = LanguageRegistry::new();
-        assert!(registry.contains("json"));
+        assert!(!registry.contains("json"));
         assert!(registry.contains("plaintext"));
         assert!(!registry.contains("latex"));
     }
@@ -1879,6 +2033,12 @@ mod tests {
     #[test]
     fn editor_document_supports_multicursor_find_replace_brackets_and_folds() {
         let mut doc = EditorDocument::from_text("{\n  \"a\": 1,\n  \"b\": 1\n}").unwrap();
+        doc.registry.register_test_language(
+            "json",
+            tree_sitter_json::LANGUAGE.into(),
+            super::JSON_HIGHLIGHTS_QUERY,
+        );
+        doc.set_language("json").unwrap();
         doc.set_theme(SuiteTheme::nord());
         assert_eq!(doc.theme(), SuiteTheme::nord());
 
@@ -1925,5 +2085,13 @@ mod tests {
 
         let custom = SuiteTheme::from_json_str("{\n  \"background\": \"#112233\"\n}").unwrap();
         assert_eq!(custom.background, RgbaColor::new(0x11, 0x22, 0x33, 255));
+
+        let mut mgr = super::EditorManager::new();
+        let tab1 = mgr.create_document("hello", "plaintext").unwrap();
+        let tab2 = mgr.create_document("world", "plaintext").unwrap();
+        assert_eq!(mgr.document_count(), 2);
+        assert_eq!(mgr.active_id(), Some(tab2));
+        assert!(mgr.switch_document(tab1));
+        assert_eq!(mgr.active_document().unwrap().text(), "hello");
     }
 }

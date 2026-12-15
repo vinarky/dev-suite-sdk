@@ -1,0 +1,15 @@
+﻿[workspace]
+members = [
+    "json",
+    "rust",
+    "python",
+    "java",
+    "c",
+    "html",
+    "css",
+    "javascript",
+    "bash",
+    "r",
+]
+resolver = "2"
+

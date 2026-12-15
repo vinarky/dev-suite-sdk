@@ -1,0 +1,4 @@
+﻿name = "bash"
+library = "libtree_sitter_bash.so"
+symbol = "tree_sitter_bash"
+

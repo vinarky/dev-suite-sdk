@@ -1,10 +1,10 @@
 use core::ffi::c_void;
-use editor_core::{EditorDocument, LanguageSpec, SuiteTheme};
+use editor_core::{DiagnosticSpan, EditorDocument, EditorManager, LanguageSpec, SuiteTheme};
 use std::path::{Path, PathBuf};
 use jni::objects::{JByteArray, JObject, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use render_core::RenderEngine;
+use render_core::{hit_test_line_byte_col, RenderEngine};
 use shared_abi::{SuiteEvent, SuiteEventBus};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
@@ -20,46 +20,67 @@ pub extern "system" fn JNI_OnLoad(_vm: *mut c_void, _reserved: *mut c_void) -> i
 }
 
 struct EditorSession {
-    doc: EditorDocument,
+    manager: EditorManager,
     renderer: RenderEngine,
     scroll_x: f32,
     scroll_y: f32,
     viewport_width: f32,
     viewport_height: f32,
     density: f32,
+    font_scale: f32,
 }
 
 impl EditorSession {
     fn new() -> Option<Self> {
+        let mut manager = EditorManager::new();
+        manager.create_document("", "plaintext").ok()?;
         Some(Self {
-            doc: EditorDocument::new().ok()?,
+            manager,
             renderer: RenderEngine::new(),
             scroll_x: 0.0,
             scroll_y: 0.0,
             viewport_width: 1080.0,
             viewport_height: 1920.0,
             density: 2.0,
+            font_scale: 1.0,
         })
     }
 
+    fn doc(&self) -> &EditorDocument {
+        self.manager
+            .active_document()
+            .expect("EditorSession always has an active document")
+    }
+
+    fn doc_mut(&mut self) -> &mut EditorDocument {
+        self.manager
+            .active_document_mut()
+            .expect("EditorSession always has an active document")
+    }
+
+    fn effective_density(&self) -> f32 {
+        (self.density * self.font_scale).max(1.0)
+    }
+
     fn render_now(&self) {
-        let frame = self.doc.build_render_frame(
+        let frame = self.doc().build_render_frame(
             self.scroll_x,
             self.scroll_y,
             self.viewport_height,
-            self.density,
+            self.effective_density(),
         );
         self.renderer.submit_frame(frame);
     }
 
     fn ensure_cursor_visible(&mut self) {
-        let font_size = 14.0 * self.density.max(1.0);
+        let eff = self.effective_density();
+        let font_size = 14.0 * eff;
         let line_height = font_size * 1.45;
-        let frame = self.doc.build_render_frame(
+        let frame = self.doc().build_render_frame(
             self.scroll_x,
             self.scroll_y,
             self.viewport_height,
-            self.density,
+            eff,
         );
         if let Some(cursor_line) = frame.cursor_line {
             let cursor_top = (cursor_line as f32) * line_height;
@@ -74,13 +95,14 @@ impl EditorSession {
     }
 
     fn clamp_scroll(&mut self) {
-        let font_size = 14.0 * self.density.max(1.0);
+        let eff = self.effective_density();
+        let font_size = 14.0 * eff;
         let line_height = font_size * 1.45;
-        let total_lines = self.doc.line_count().max(1);
+        let total_lines = self.doc().line_count().max(1);
         let digits = total_lines.to_string().len().max(2) as f32;
-        let gutter_width = (digits + 2.0) * (font_size * 0.62);
+        let gutter_width = (digits + 2.5) * (font_size * 0.62);
         let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(0.0);
-        let max_line_w = (self.doc.max_line_chars() as f32) * (font_size * 0.62);
+        let max_line_w = (self.doc().max_line_chars() as f32) * (font_size * 0.62);
         let max_scroll_x = (max_line_w - text_viewport_w).max(0.0);
         let max_scroll_y = ((total_lines as f32) * line_height - self.viewport_height).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
@@ -254,6 +276,285 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeD
 
 #[allow(non_snake_case)]
 #[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCreateTab(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    text: JString,
+    language_name: JString,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let text = java_string(&env, &text).unwrap_or_default();
+        let lang = java_string(&env, &language_name).unwrap_or_else(|| "plaintext".to_owned());
+        with_session(pointer, |session| {
+            let id = session.manager.create_document(&text, &lang).unwrap_or(0);
+            session.scroll_x = 0.0;
+            session.scroll_y = 0.0;
+            session.render_now();
+            jint::try_from(id).unwrap_or(0)
+        })
+        .unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSwitchTab(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    tab_id: jint,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(id) = usize::try_from(tab_id) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.manager.switch_document(id);
+            if ok {
+                session.scroll_x = 0.0;
+                session.scroll_y = 0.0;
+                session.ensure_cursor_visible();
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCloseTab(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    tab_id: jint,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(id) = usize::try_from(tab_id) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            if session.manager.document_count() <= 1 {
+                return false;
+            }
+            let ok = session.manager.close_document(id);
+            if ok {
+                session.ensure_cursor_visible();
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetFontScale(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    scale: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.font_scale = scale.clamp(0.6, 2.5);
+            session.clamp_scroll();
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetSoftWrap(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    enabled: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.doc_mut().set_soft_wrap(enabled == JNI_TRUE);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeToggleFoldAtLine(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    line: jint,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(line_idx) = usize::try_from(line) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc_mut().toggle_fold(line_idx);
+            if ok {
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetSelectionCoords(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jfloatArray {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let coords = with_session(pointer, |session| session.renderer.selection_coords())?;
+        let values = [
+            if coords.active { 1.0 } else { 0.0 },
+            coords.start_x,
+            coords.start_y,
+            coords.end_x,
+            coords.end_y,
+        ];
+        let array = env.new_float_array(5).ok()?;
+        env.set_float_array_region(&array, 0, &values).ok()?;
+        Some(array.into_raw())
+    }))
+    .ok()
+    .flatten();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetCompletions(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    prefix: JString,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let prefix = java_string(&env, &prefix).unwrap_or_default();
+        let joined = with_session(pointer, |session| {
+            session.doc().completion_candidates(&prefix, 12).join("\n")
+        })
+        .unwrap_or_default();
+        new_jstring(&env, &joined)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetDiagnostic(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    line: jint,
+    start_col: jint,
+    end_col: jint,
+    is_error: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            let diag = DiagnosticSpan {
+                line: line.max(0) as usize,
+                start_col_byte: start_col.max(0) as usize,
+                end_col_byte: end_col.max(0) as usize,
+                is_error: is_error == JNI_TRUE,
+            };
+            session.doc_mut().set_diagnostics(vec![diag]);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeClearDiagnostics(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.doc_mut().set_diagnostics(Vec::new());
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_WorkspaceNativeHandle_nativeFuzzyFindFiles(
+    env: JNIEnv,
+    _this: JObject,
+    root_dir: JString,
+    query: JString,
+    limit: jint,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(root) = java_string(&env, &root_dir) else {
+            return std::ptr::null_mut();
+        };
+        let query = java_string(&env, &query).unwrap_or_default();
+        let matches = workspace_core::fuzzy_find_files(
+            Path::new(&root),
+            &query,
+            limit.clamp(1, 200) as usize,
+        );
+        let joined: Vec<String> = matches
+            .into_iter()
+            .map(|m| m.path.to_string_lossy().into_owned())
+            .collect();
+        new_jstring(&env, &joined.join("\n"))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_WorkspaceNativeHandle_nativeSearchInProject(
+    env: JNIEnv,
+    _this: JObject,
+    root_dir: JString,
+    query: JString,
+    limit: jint,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(root) = java_string(&env, &root_dir) else {
+            return std::ptr::null_mut();
+        };
+        let query = java_string(&env, &query).unwrap_or_default();
+        let hits = workspace_core::search_in_project(
+            Path::new(&root),
+            &query,
+            limit.clamp(1, 200) as usize,
+        );
+        let joined: Vec<String> = hits
+            .into_iter()
+            .map(|h| format!("{}:{}:{}", h.path.display(), h.line_number, h.line_text.trim()))
+            .collect();
+        new_jstring(&env, &joined.join("\n"))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
 pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetFocused(
     _env: JNIEnv,
     _this: JObject,
@@ -284,7 +585,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
             _ => SuiteTheme::one_dark(),
         };
         with_session(pointer, |session| {
-            session.doc.set_theme(theme);
+            session.doc_mut().set_theme(theme);
             session.render_now();
             true
         })
@@ -309,7 +610,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            session.doc.set_theme(theme);
+            session.doc_mut().set_theme(theme);
             session.render_now();
             true
         })
@@ -331,7 +632,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeC
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc.insert_or_replace_selection(&text).is_ok();
+            let ok = session.doc_mut().insert_or_replace_selection(&text).is_ok();
             if ok {
                 session.ensure_cursor_visible();
                 session.render_now();
@@ -390,7 +691,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc.set_language(&language_name).is_ok();
+            let ok = session.doc_mut().set_language(&language_name).is_ok();
             if ok {
                 session.render_now();
             }
@@ -415,7 +716,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeL
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc.load_language_pack_dir(Path::new(&pack_dir)).is_ok();
+            let ok = session.doc_mut().load_language_pack_dir(Path::new(&pack_dir)).is_ok();
             if ok {
                 session.render_now();
             }
@@ -485,7 +786,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc.set_text(&text).is_ok();
+            let ok = session.doc_mut().set_text(&text).is_ok();
             if ok {
                 session.scroll_x = 0.0;
                 session.scroll_y = 0.0;
@@ -518,7 +819,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeR
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc.replace_utf16(start, end, &replacement).is_ok();
+            let ok = session.doc_mut().replace_utf16(start, end, &replacement).is_ok();
             if ok {
                 session.ensure_cursor_visible();
                 session.render_now();
@@ -571,7 +872,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeU
 ) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
-            let changed = session.doc.undo().unwrap_or(false);
+            let changed = session.doc_mut().undo().unwrap_or(false);
             if changed {
                 session.ensure_cursor_visible();
                 session.render_now();
@@ -593,7 +894,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeR
 ) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
-            let changed = session.doc.redo().unwrap_or(false);
+            let changed = session.doc_mut().redo().unwrap_or(false);
             if changed {
                 session.ensure_cursor_visible();
                 session.render_now();
@@ -615,7 +916,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
 ) -> jint {
     catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
-            jint::try_from(session.doc.cursor_utf16()).unwrap_or(0)
+            jint::try_from(session.doc_mut().cursor_utf16()).unwrap_or(0)
         })
         .unwrap_or(0)
     }))
@@ -637,7 +938,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc.set_selection_utf16(anchor, cursor).is_ok();
+            let ok = session.doc_mut().set_selection_utf16(anchor, cursor).is_ok();
             if ok {
                 session.render_now();
             }
@@ -660,7 +961,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
     catch_unwind(AssertUnwindSafe(|| {
         let max_chars = usize::try_from(max_chars).unwrap_or(0).min(1024);
         let Some(slice) = with_session(pointer, |session| {
-            session.doc.slice_around_cursor_utf16(max_chars, 0).0
+            session.doc_mut().slice_around_cursor_utf16(max_chars, 0).0
         }) else {
             return std::ptr::null_mut();
         };
@@ -680,7 +981,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
     catch_unwind(AssertUnwindSafe(|| {
         let max_chars = usize::try_from(max_chars).unwrap_or(0).min(1024);
         let Some(slice) = with_session(pointer, |session| {
-            session.doc.slice_around_cursor_utf16(0, max_chars).1
+            session.doc_mut().slice_around_cursor_utf16(0, max_chars).1
         }) else {
             return std::ptr::null_mut();
         };
@@ -697,7 +998,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
     pointer: jlong,
 ) -> jstring {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some(text) = with_session(pointer, |session| session.doc.selected_text()) else {
+        let Some(text) = with_session(pointer, |session| session.doc_mut().selected_text()) else {
             return std::ptr::null_mut();
         };
         new_jstring(&env, &text)
@@ -725,18 +1026,26 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
 }
 
 fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (usize, usize) {
-    let font_size = 14.0 * session.density.max(1.0);
+    let eff = session.effective_density();
+    let font_size = 14.0 * eff;
     let line_height = font_size * 1.45;
-    let char_advance = font_size * 0.6;
-    let total_lines = session.doc.line_count().max(1);
-    let digits = total_lines.to_string().len().max(2) as f32;
-    let gutter_width = (digits + 2.0) * (font_size * 0.62);
-    let text_origin_x = gutter_width + (font_size * 0.5);
-
+    let frame = session.doc().build_render_frame(
+        session.scroll_x,
+        session.scroll_y,
+        session.viewport_height,
+        eff,
+    );
+    let text_origin_x = frame.gutter_width + (font_size * 0.5);
     let target_line = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
-    let approx_col = (((x + session.scroll_x - text_origin_x).max(0.0)) / char_advance)
-        .round() as usize;
-    (target_line, approx_col)
+    let rel_x = (x + session.scroll_x - text_origin_x).max(0.0);
+    let line_text = frame
+        .lines
+        .iter()
+        .find(|l| l.line_number == target_line + 1)
+        .map(|l| l.text.as_str())
+        .unwrap_or("");
+    let byte_col = hit_test_line_byte_col(line_text, font_size, line_height, rel_x);
+    (target_line, byte_col)
 }
 
 #[allow(non_snake_case)]
@@ -772,12 +1081,12 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeM
         let extend = extend_selection == JNI_TRUE;
         with_session(pointer, |session| {
             match direction {
-                0 => session.doc.move_cursor_horizontal(-1, extend),
-                1 => session.doc.move_cursor_horizontal(1, extend),
-                2 => session.doc.move_cursor_vertical(-1, extend),
-                3 => session.doc.move_cursor_vertical(1, extend),
-                4 => session.doc.move_cursor_line_boundary(false, extend),
-                5 => session.doc.move_cursor_line_boundary(true, extend),
+                0 => session.doc_mut().move_cursor_horizontal(-1, extend),
+                1 => session.doc_mut().move_cursor_horizontal(1, extend),
+                2 => session.doc_mut().move_cursor_vertical(-1, extend),
+                3 => session.doc_mut().move_cursor_vertical(1, extend),
+                4 => session.doc_mut().move_cursor_line_boundary(false, extend),
+                5 => session.doc_mut().move_cursor_line_boundary(true, extend),
                 _ => return,
             }
             session.ensure_cursor_visible();
@@ -795,7 +1104,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
-            session.doc.select_all();
+            session.doc_mut().select_all();
             session.render_now();
         });
     }));
@@ -813,7 +1122,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
     let _ = catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
             let (line, col) = screen_coords_to_line_byte_col(session, x, y);
-            session.doc.select_word_at_line_byte_col(line, col);
+            session.doc_mut().select_word_at_line_byte_col(line, col);
             session.render_now();
         });
     }));
@@ -831,7 +1140,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeE
     let _ = catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
             let (line, col) = screen_coords_to_line_byte_col(session, x, y);
-            session.doc.extend_selection_to_line_byte_col(line, col);
+            session.doc_mut().extend_selection_to_line_byte_col(line, col);
             session.render_now();
         });
     }));
@@ -844,6 +1153,7 @@ struct TerminalSession {
     scroll_offset_lines: Arc<Mutex<usize>>,
     pending_scroll_y: f32,
     density: Arc<Mutex<f32>>,
+    font_scale: Arc<Mutex<f32>>,
     viewport_width: f32,
     viewport_height: f32,
 }
@@ -853,11 +1163,13 @@ impl TerminalSession {
         let renderer = Arc::new(RenderEngine::new());
         let scroll_offset_lines = Arc::new(Mutex::new(0usize));
         let density = Arc::new(Mutex::new(2.0f32));
+        let font_scale = Arc::new(Mutex::new(1.0f32));
         let bus = SuiteEventBus::new();
 
         let r_clone = Arc::clone(&renderer);
         let s_clone = Arc::clone(&scroll_offset_lines);
         let d_clone = Arc::clone(&density);
+        let fs_clone = Arc::clone(&font_scale);
         let emu_holder: Arc<Mutex<Option<Arc<Mutex<terminal_core::TerminalEmulator>>>>> =
             Arc::new(Mutex::new(None));
         let emu_cb = Arc::clone(&emu_holder);
@@ -875,9 +1187,12 @@ impl TerminalSession {
                     let scroll = *s_clone
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let dens = *d_clone
+                    let dens = (*d_clone
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner))
+                        * (*fs_clone
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner));
                     let frame = emu
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -899,6 +1214,7 @@ impl TerminalSession {
             scroll_offset_lines,
             pending_scroll_y: 0.0,
             density,
+            font_scale,
             viewport_width: 1080.0,
             viewport_height: 960.0,
         })
@@ -909,10 +1225,14 @@ impl TerminalSession {
             .scroll_offset_lines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dens = *self
+        let dens = (*self
             .density
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+            * (*self
+                .font_scale
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner));
         let frame = self
             .pty
             .emulator()
@@ -925,10 +1245,14 @@ impl TerminalSession {
     fn update_grid_size(&mut self, width: f32, height: f32) {
         self.viewport_width = width.max(1.0);
         self.viewport_height = height.max(1.0);
-        let dens = *self
+        let dens = (*self
             .density
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+            * (*self
+                .font_scale
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner));
         let font_size = 13.0 * dens.max(1.0);
         let char_w = font_size * 0.6;
         let line_h = font_size * 1.35;
@@ -1021,6 +1345,28 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativ
         .map_or(JNI_FALSE, |_| JNI_TRUE)
     }))
     .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeSetFontScale(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    scale: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_terminal(pointer, |session| {
+            *session
+                .font_scale
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = scale.clamp(0.6, 2.5);
+            let w = session.viewport_width;
+            let h = session.viewport_height;
+            session.update_grid_size(w, h);
+            session.render_now();
+        });
+    }));
 }
 
 #[allow(non_snake_case)]
@@ -1333,9 +1679,9 @@ mod tests {
     #[test]
     fn session_renders_and_updates_cursor_slices() {
         let mut session = EditorSession::new().unwrap();
-        assert!(session.doc.set_text("{\n  \"k\": 1\n}").is_ok());
-        assert!(session.doc.set_cursor_utf16(6).is_ok());
-        let (before, after) = session.doc.slice_around_cursor_utf16(4, 4);
+        assert!(session.doc_mut().set_text("{\n  \"k\": 1\n}").is_ok());
+        assert!(session.doc_mut().set_cursor_utf16(6).is_ok());
+        let (before, after) = session.doc_mut().slice_around_cursor_utf16(4, 4);
         assert_eq!(before, "  \"k");
         assert_eq!(after, "\": 1");
         session.render_now();

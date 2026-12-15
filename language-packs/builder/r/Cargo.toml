@@ -1,0 +1,11 @@
+﻿[package]
+name = "pack-r"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tree_sitter_r"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter-r = "1.1.0"

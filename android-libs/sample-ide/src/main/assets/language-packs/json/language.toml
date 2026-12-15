@@ -1,0 +1,4 @@
+﻿name = "json"
+library = "libtree_sitter_json.so"
+symbol = "tree_sitter_json"
+

@@ -1,0 +1,11 @@
+﻿[package]
+name = "pack-css"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tree_sitter_css"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter-css = "0.23.2"

@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -21,6 +22,8 @@ import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
+import android.widget.ListPopupWindow
 import android.widget.OverScroller
 import com.vinarky.devsuite.core.EditorNativeHandle
 
@@ -39,6 +42,18 @@ class EditorView @JvmOverloads constructor(
     private var selectionActionMode: ActionMode? = null
     private var lastTouchX = 0f
     private var lastTouchY = 0f
+    private var fontScale = 1.0f
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                fontScale = (fontScale * detector.scaleFactor).coerceIn(0.6f, 2.5f)
+                editor.setFontScale(fontScale)
+                return true
+            }
+        },
+    )
 
     private val gestureDetector = GestureDetector(
         context,
@@ -165,6 +180,10 @@ class EditorView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        if (scaleDetector.isInProgress) {
+            return true
+        }
         if (isSelectingByDrag) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
@@ -278,6 +297,63 @@ class EditorView @JvmOverloads constructor(
     fun setTheme(themeName: String): Boolean = editor.setTheme(themeName)
 
     fun setThemeJson(json: String): Boolean = editor.setThemeJson(json)
+
+    fun createTab(text: String = "", languageName: String = "plaintext"): Int {
+        clearComposingRange()
+        dismissActionMode()
+        return editor.createTab(text, languageName)
+    }
+
+    fun switchTab(tabId: Int): Boolean {
+        clearComposingRange()
+        dismissActionMode()
+        return editor.switchTab(tabId)
+    }
+
+    fun closeTab(tabId: Int): Boolean {
+        clearComposingRange()
+        dismissActionMode()
+        return editor.closeTab(tabId)
+    }
+
+    fun setSoftWrap(enabled: Boolean) {
+        editor.setSoftWrap(enabled)
+    }
+
+    fun toggleFoldAtLine(line: Int): Boolean = editor.toggleFoldAtLine(line)
+
+    fun getSelectionCoords(): FloatArray = editor.getSelectionCoords()
+
+    fun setDiagnostic(line: Int, startCol: Int, endCol: Int, isError: Boolean) {
+        editor.setDiagnostic(line, startCol, endCol, isError)
+    }
+
+    fun clearDiagnostics() {
+        editor.clearDiagnostics()
+    }
+
+    fun showAutocompletePopup(): Boolean {
+        val before = editor.getTextBeforeCursor(64)
+        val prefix = before.takeLastWhile { it.isLetterOrDigit() || it == '_' }
+        val items = editor.getCompletions(prefix)
+        if (items.isEmpty()) return false
+        val popup = ListPopupWindow(context).apply {
+            anchorView = this@EditorView
+            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
+            width = (this@EditorView.width * 0.65f).toInt().coerceAtLeast(320)
+            isModal = true
+            setOnItemClickListener { _, _, position, _ ->
+                val chosen = items[position]
+                val suffix = chosen.removePrefix(prefix)
+                if (suffix.isNotEmpty()) {
+                    editor.commitText(suffix)
+                }
+                dismiss()
+            }
+        }
+        popup.show()
+        return true
+    }
 
     fun selectAll() {
         clearComposingRange()

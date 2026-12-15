@@ -1,0 +1,4 @@
+﻿name = "python"
+library = "libtree_sitter_python.so"
+symbol = "tree_sitter_python"
+

@@ -1,0 +1,4 @@
+﻿name = "html"
+library = "libtree_sitter_html.so"
+symbol = "tree_sitter_html"
+

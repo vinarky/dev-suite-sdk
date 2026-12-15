@@ -1,0 +1,4 @@
+﻿name = "toml"
+library = "libtree_sitter_toml.so"
+symbol = "tree_sitter_toml"
+

@@ -8,6 +8,7 @@ import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.inputmethod.BaseInputConnection
@@ -25,6 +26,18 @@ class TerminalView @JvmOverloads constructor(
 
     private val terminal = TerminalNativeHandle.create(workingDir)
     private var linkedEditor: EditorNativeHandle? = null
+    private var fontScale = 1.0f
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                fontScale = (fontScale * detector.scaleFactor).coerceIn(0.6f, 2.5f)
+                terminal.setFontScale(fontScale)
+                return true
+            }
+        },
+    )
 
     private val gestureDetector = GestureDetector(
         context,
@@ -154,8 +167,11 @@ class TerminalView @JvmOverloads constructor(
         return seq != null && terminal.writeBytes(seq)
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean =
-        gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        if (scaleDetector.isInProgress) return true
+        return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+    }
 
     override fun close() {
         terminal.close()
