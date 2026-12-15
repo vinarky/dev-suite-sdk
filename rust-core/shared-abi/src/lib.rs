@@ -100,6 +100,7 @@ pub struct RenderFrame {
     pub default_text: RgbaColor,
     pub cursor_color: RgbaColor,
     pub selection_color: RgbaColor,
+    pub active_line_color: RgbaColor,
 }
 
 impl Default for RenderFrame {
@@ -123,6 +124,7 @@ impl Default for RenderFrame {
             default_text: theme.foreground,
             cursor_color: theme.cursor,
             selection_color: theme.selection,
+            active_line_color: theme.active_line_bg,
         }
     }
 }
@@ -135,6 +137,7 @@ pub struct SuiteTheme {
     pub foreground: RgbaColor,
     pub cursor: RgbaColor,
     pub selection: RgbaColor,
+    pub active_line_bg: RgbaColor,
     pub keyword: RgbaColor,
     pub string: RgbaColor,
     pub number: RgbaColor,
@@ -154,6 +157,7 @@ impl SuiteTheme {
             foreground: RgbaColor::new(220, 223, 228, 255),
             cursor: RgbaColor::new(97, 175, 239, 255),
             selection: RgbaColor::new(62, 68, 81, 180),
+            active_line_bg: RgbaColor::new(40, 44, 54, 255),
             keyword: RgbaColor::new(198, 120, 221, 255),
             string: RgbaColor::new(152, 195, 121, 255),
             number: RgbaColor::new(209, 154, 102, 255),
@@ -173,6 +177,7 @@ impl SuiteTheme {
             foreground: RgbaColor::new(216, 222, 233, 255),
             cursor: RgbaColor::new(136, 192, 208, 255),
             selection: RgbaColor::new(67, 76, 94, 190),
+            active_line_bg: RgbaColor::new(59, 66, 82, 255),
             keyword: RgbaColor::new(129, 161, 193, 255),
             string: RgbaColor::new(163, 190, 140, 255),
             number: RgbaColor::new(180, 142, 173, 255),
@@ -182,5 +187,65 @@ impl SuiteTheme {
             type_name: RgbaColor::new(235, 203, 139, 255),
             operator: RgbaColor::new(143, 188, 187, 255),
         }
+    }
+
+    pub fn from_json_str(json: &str) -> Option<Self> {
+        let mut theme = Self::one_dark();
+        let mut parsed_any = false;
+        for raw_line in json.lines() {
+            let line = raw_line.trim().trim_end_matches(',');
+            let Some((raw_k, raw_v)) = line.split_once(':') else {
+                continue;
+            };
+            let key = raw_k.trim().trim_matches('"');
+            let val = raw_v.trim().trim_matches('"');
+            let Some(color) = parse_hex_color(val) else {
+                continue;
+            };
+            parsed_any = true;
+            match key {
+                "background" => theme.background = color,
+                "gutter_background" => theme.gutter_background = color,
+                "gutter_text" => theme.gutter_text = color,
+                "foreground" => theme.foreground = color,
+                "cursor" => theme.cursor = color,
+                "selection" => theme.selection = color,
+                "active_line_bg" => theme.active_line_bg = color,
+                "keyword" => theme.keyword = color,
+                "string" => theme.string = color,
+                "number" => theme.number = color,
+                "constant" => theme.constant = color,
+                "comment" => theme.comment = color,
+                "function" => theme.function = color,
+                "type_name" => theme.type_name = color,
+                "operator" => theme.operator = color,
+                _ => {}
+            }
+        }
+        if parsed_any {
+            Some(theme)
+        } else {
+            None
+        }
+    }
+}
+
+fn parse_hex_color(hex: &str) -> Option<RgbaColor> {
+    let hex = hex.strip_prefix('#')?;
+    match hex.len() {
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some(RgbaColor::new(r, g, b, 255))
+        }
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+            Some(RgbaColor::new(r, g, b, a))
+        }
+        _ => None,
     }
 }
