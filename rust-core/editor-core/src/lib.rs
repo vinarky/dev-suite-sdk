@@ -58,6 +58,39 @@ struct Edit {
     inserted: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentError {
+    Buffer(BufferError),
+    Syntax(SyntaxError),
+    InvalidUtf16Offset { offset: usize, len_utf16: usize },
+}
+
+impl fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Buffer(err) => err.fmt(f),
+            Self::Syntax(err) => write!(f, "syntax error: {err:?}"),
+            Self::InvalidUtf16Offset { offset, len_utf16 } => {
+                write!(f, "UTF-16 offset {offset} is not valid for {len_utf16} code units")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DocumentError {}
+
+impl From<BufferError> for DocumentError {
+    fn from(err: BufferError) -> Self {
+        Self::Buffer(err)
+    }
+}
+
+impl From<SyntaxError> for DocumentError {
+    fn from(err: SyntaxError) -> Self {
+        Self::Syntax(err)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TextBuffer {
     rope: Rope,
@@ -142,23 +175,25 @@ impl TextBuffer {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(edit) = self.undo_stack.pop() else {
-            return false;
-        };
-
-        self.apply_edit(&edit, false);
-        self.redo_stack.push(edit);
-        true
+        self.undo_edit().is_some()
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(edit) = self.redo_stack.pop() else {
-            return false;
-        };
+        self.redo_edit().is_some()
+    }
 
+    fn undo_edit(&mut self) -> Option<Edit> {
+        let edit = self.undo_stack.pop()?;
+        self.apply_edit(&edit, false);
+        self.redo_stack.push(edit.clone());
+        Some(edit)
+    }
+
+    fn redo_edit(&mut self) -> Option<Edit> {
+        let edit = self.redo_stack.pop()?;
         self.apply_edit(&edit, true);
-        self.undo_stack.push(edit);
-        true
+        self.undo_stack.push(edit.clone());
+        Some(edit)
     }
 
     pub fn line_column_to_byte_offset(
@@ -365,6 +400,338 @@ fn advance_point(start: Point, text: &str) -> Point {
     }
 }
 
+pub struct EditorDocument {
+    buffer: TextBuffer,
+    parser: Parser,
+    tree: Tree,
+    cursor_byte: usize,
+    selection_anchor_byte: Option<usize>,
+}
+
+impl EditorDocument {
+    pub fn new() -> Result<Self, SyntaxError> {
+        Self::from_text("")
+    }
+
+    pub fn from_text(text: &str) -> Result<Self, SyntaxError> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_json::LANGUAGE.into())
+            .map_err(|_| SyntaxError::LanguageUnavailable)?;
+        let buffer = TextBuffer::from_text(text);
+        let tree = parse_rope(&mut parser, &buffer.rope, None)
+            .ok_or(SyntaxError::ParseUnavailable)?;
+        Ok(Self {
+            buffer,
+            parser,
+            tree,
+            cursor_byte: 0,
+            selection_anchor_byte: None,
+        })
+    }
+
+    pub fn text(&self) -> String {
+        self.buffer.to_string()
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.buffer.len_bytes()
+    }
+
+    pub fn len_chars(&self) -> usize {
+        self.buffer.len_chars()
+    }
+
+    pub fn len_utf16(&self) -> usize {
+        self.buffer.rope.len_utf16_cu()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.buffer.rope.len_lines()
+    }
+
+    pub fn cursor_byte(&self) -> usize {
+        self.cursor_byte
+    }
+
+    pub fn cursor_utf16(&self) -> usize {
+        let char_idx = self.buffer.rope.byte_to_char(self.cursor_byte);
+        self.buffer.rope.char_to_utf16_cu(char_idx)
+    }
+
+    pub fn selection_bytes(&self) -> Option<(usize, usize)> {
+        self.selection_anchor_byte
+            .map(|anchor| (anchor.min(self.cursor_byte), anchor.max(self.cursor_byte)))
+    }
+
+    pub fn set_cursor_byte(&mut self, byte_offset: usize) -> Result<(), BufferError> {
+        self.buffer.byte_offset_to_char(byte_offset)?;
+        self.cursor_byte = byte_offset;
+        self.selection_anchor_byte = None;
+        Ok(())
+    }
+
+    pub fn set_cursor_utf16(&mut self, utf16_offset: usize) -> Result<(), DocumentError> {
+        let byte_offset = self.utf16_to_byte(utf16_offset)?;
+        self.cursor_byte = byte_offset;
+        self.selection_anchor_byte = None;
+        Ok(())
+    }
+
+    pub fn set_selection_utf16(
+        &mut self,
+        anchor_utf16: usize,
+        cursor_utf16: usize,
+    ) -> Result<(), DocumentError> {
+        let anchor_byte = self.utf16_to_byte(anchor_utf16)?;
+        let cursor_byte = self.utf16_to_byte(cursor_utf16)?;
+        self.selection_anchor_byte = if anchor_byte == cursor_byte {
+            None
+        } else {
+            Some(anchor_byte)
+        };
+        self.cursor_byte = cursor_byte;
+        Ok(())
+    }
+
+    pub fn set_text(&mut self, text: &str) -> Result<(), SyntaxError> {
+        let buffer = TextBuffer::from_text(text);
+        let tree = parse_rope(&mut self.parser, &buffer.rope, None)
+            .ok_or(SyntaxError::ParseUnavailable)?;
+        self.buffer = buffer;
+        self.tree = tree;
+        self.cursor_byte = 0;
+        self.selection_anchor_byte = None;
+        Ok(())
+    }
+
+    pub fn replace_bytes(
+        &mut self,
+        start_byte: usize,
+        end_byte: usize,
+        replacement: &str,
+    ) -> Result<(), DocumentError> {
+        if start_byte > end_byte {
+            return Err(BufferError::InvalidRange {
+                start: start_byte,
+                end: end_byte,
+            }
+            .into());
+        }
+        let start_char = self.buffer.byte_offset_to_char(start_byte)?;
+        let end_char = self.buffer.byte_offset_to_char(end_byte)?;
+        if start_byte == end_byte && replacement.is_empty() {
+            return Ok(());
+        }
+
+        let start_position = point_at_rope(&self.buffer.rope, start_byte);
+        let old_end_position = point_at_rope(&self.buffer.rope, end_byte);
+        let new_end_position = advance_point(start_position, replacement);
+
+        let removed = if start_char != end_char {
+            let s = self.buffer.rope.slice(start_char..end_char).to_string();
+            self.buffer.rope.remove(start_char..end_char);
+            s
+        } else {
+            String::new()
+        };
+
+        if !replacement.is_empty() {
+            self.buffer.rope.insert(start_char, replacement);
+        }
+
+        self.buffer.undo_stack.push(Edit {
+            byte_offset: start_byte,
+            removed,
+            inserted: replacement.to_owned(),
+        });
+        self.buffer.redo_stack.clear();
+
+        self.apply_tree_edit(
+            start_byte,
+            end_byte,
+            start_byte + replacement.len(),
+            start_position,
+            old_end_position,
+            new_end_position,
+        )?;
+        self.cursor_byte = start_byte + replacement.len();
+        self.selection_anchor_byte = None;
+        Ok(())
+    }
+
+    pub fn replace_utf16(
+        &mut self,
+        start_utf16: usize,
+        end_utf16: usize,
+        replacement: &str,
+    ) -> Result<(), DocumentError> {
+        if start_utf16 > end_utf16 {
+            return Err(DocumentError::InvalidUtf16Offset {
+                offset: start_utf16,
+                len_utf16: self.len_utf16(),
+            });
+        }
+        let start_byte = self.utf16_to_byte(start_utf16)?;
+        let end_byte = self.utf16_to_byte(end_utf16)?;
+        self.replace_bytes(start_byte, end_byte, replacement)
+    }
+
+    pub fn undo(&mut self) -> Result<bool, DocumentError> {
+        let Some(edit) = self.buffer.undo_stack.last().cloned() else {
+            return Ok(false);
+        };
+        let start_byte = edit.byte_offset;
+        let old_end_byte = start_byte + edit.inserted.len();
+        let new_end_byte = start_byte + edit.removed.len();
+        let start_position = point_at_rope(&self.buffer.rope, start_byte);
+        let old_end_position = point_at_rope(&self.buffer.rope, old_end_byte);
+        let new_end_position = advance_point(start_position, &edit.removed);
+
+        let Some(applied) = self.buffer.undo_edit() else {
+            return Ok(false);
+        };
+        self.apply_tree_edit(
+            start_byte,
+            old_end_byte,
+            new_end_byte,
+            start_position,
+            old_end_position,
+            new_end_position,
+        )?;
+        self.cursor_byte = applied.byte_offset + applied.removed.len();
+        self.selection_anchor_byte = None;
+        Ok(true)
+    }
+
+    pub fn redo(&mut self) -> Result<bool, DocumentError> {
+        let Some(edit) = self.buffer.redo_stack.last().cloned() else {
+            return Ok(false);
+        };
+        let start_byte = edit.byte_offset;
+        let old_end_byte = start_byte + edit.removed.len();
+        let new_end_byte = start_byte + edit.inserted.len();
+        let start_position = point_at_rope(&self.buffer.rope, start_byte);
+        let old_end_position = point_at_rope(&self.buffer.rope, old_end_byte);
+        let new_end_position = advance_point(start_position, &edit.inserted);
+
+        let Some(applied) = self.buffer.redo_edit() else {
+            return Ok(false);
+        };
+        self.apply_tree_edit(
+            start_byte,
+            old_end_byte,
+            new_end_byte,
+            start_position,
+            old_end_position,
+            new_end_position,
+        )?;
+        self.cursor_byte = applied.byte_offset + applied.inserted.len();
+        self.selection_anchor_byte = None;
+        Ok(true)
+    }
+
+    pub fn highlights(&self) -> Vec<HighlightSpan> {
+        let mut spans = Vec::new();
+        collect_highlights(self.tree.root_node(), &mut spans);
+        spans.sort_by_key(|span| (span.start_byte, span.end_byte));
+        spans
+    }
+
+    pub fn highlight_utf16_triplets(&self) -> Option<Vec<i32>> {
+        let spans = self.highlights();
+        let mut values = Vec::with_capacity(spans.len().checked_mul(3)?);
+        for span in spans {
+            let start_char = self.buffer.rope.try_byte_to_char(span.start_byte).ok()?;
+            let end_char = self.buffer.rope.try_byte_to_char(span.end_byte).ok()?;
+            let start_utf16 = i32::try_from(self.buffer.rope.char_to_utf16_cu(start_char)).ok()?;
+            let end_utf16 = i32::try_from(self.buffer.rope.char_to_utf16_cu(end_char)).ok()?;
+            values.extend_from_slice(&[start_utf16, end_utf16, span.kind as i32]);
+        }
+        Some(values)
+    }
+
+    pub fn slice_around_cursor_utf16(&self, max_before: usize, max_after: usize) -> (String, String) {
+        let cursor_char = self.buffer.rope.byte_to_char(self.cursor_byte);
+        let cursor_utf16 = self.buffer.rope.char_to_utf16_cu(cursor_char);
+        let total_utf16 = self.len_utf16();
+
+        let before_target = cursor_utf16.saturating_sub(max_before);
+        let before_char = self.buffer.rope.utf16_cu_to_char(before_target);
+        let after_target = cursor_utf16.saturating_add(max_after).min(total_utf16);
+        let after_char = self.buffer.rope.utf16_cu_to_char(after_target);
+
+        (
+            self.buffer.rope.slice(before_char..cursor_char).to_string(),
+            self.buffer.rope.slice(cursor_char..after_char).to_string(),
+        )
+    }
+
+    fn utf16_to_byte(&self, utf16_offset: usize) -> Result<usize, DocumentError> {
+        let len_utf16 = self.len_utf16();
+        let char_idx = self.buffer.rope.try_utf16_cu_to_char(utf16_offset).map_err(|_| {
+            DocumentError::InvalidUtf16Offset {
+                offset: utf16_offset,
+                len_utf16,
+            }
+        })?;
+        if self.buffer.rope.char_to_utf16_cu(char_idx) != utf16_offset {
+            return Err(DocumentError::InvalidUtf16Offset {
+                offset: utf16_offset,
+                len_utf16,
+            });
+        }
+        Ok(self.buffer.rope.char_to_byte(char_idx))
+    }
+
+    fn apply_tree_edit(
+        &mut self,
+        start_byte: usize,
+        old_end_byte: usize,
+        new_end_byte: usize,
+        start_position: Point,
+        old_end_position: Point,
+        new_end_position: Point,
+    ) -> Result<(), SyntaxError> {
+        let mut edited_tree = self.tree.clone();
+        edited_tree.edit(&InputEdit {
+            start_byte,
+            old_end_byte,
+            new_end_byte,
+            start_position,
+            old_end_position,
+            new_end_position,
+        });
+        self.tree = parse_rope(&mut self.parser, &self.buffer.rope, Some(&edited_tree))
+            .ok_or(SyntaxError::ParseUnavailable)?;
+        Ok(())
+    }
+}
+
+fn parse_rope(parser: &mut Parser, rope: &Rope, old_tree: Option<&Tree>) -> Option<Tree> {
+    let total_bytes = rope.len_bytes();
+    parser.parse_with(
+        &mut |byte_offset, _| {
+            if byte_offset >= total_bytes {
+                &[]
+            } else {
+                let (chunk, chunk_byte_idx, _, _) = rope.chunk_at_byte(byte_offset);
+                &chunk.as_bytes()[byte_offset - chunk_byte_idx..]
+            }
+        },
+        old_tree,
+    )
+}
+
+fn point_at_rope(rope: &Rope, byte_offset: usize) -> Point {
+    let row = rope.byte_to_line(byte_offset);
+    let line_start_byte = rope.line_to_byte(row);
+    Point {
+        row,
+        column: byte_offset - line_start_byte,
+    }
+}
+
 fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan>) {
     let kind = match node.kind() {
         "string" => {
@@ -403,7 +770,8 @@ fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan
 #[cfg(test)]
 mod tests {
     use super::{
-        BufferError, HighlightKind, NativeHandle, SyntaxError, SyntaxHighlighter, TextBuffer,
+        BufferError, DocumentError, EditorDocument, HighlightKind, NativeHandle, SyntaxError,
+        SyntaxHighlighter, TextBuffer,
     };
 
     #[test]
@@ -548,5 +916,63 @@ mod tests {
             })
         );
         assert!(highlighter.source().contains("🦀\n"));
+    }
+
+    #[test]
+    fn editor_document_unifies_rope_undo_redo_and_incremental_highlights() {
+        let mut doc = EditorDocument::from_text(r#"{"a":"🦀","n":1}"#).unwrap();
+        assert_eq!(doc.len_utf16(), 16);
+
+        // Replace `1` (at UTF-16 offset 14..15) with `42`
+        doc.replace_utf16(14, 15, "42").unwrap();
+        assert_eq!(doc.text(), r#"{"a":"🦀","n":42}"#);
+        assert_eq!(doc.cursor_utf16(), 16);
+
+        let spans = doc.highlights();
+        assert_eq!(
+            spans.iter().map(|s| s.kind).collect::<Vec<_>>(),
+            [
+                HighlightKind::Key,
+                HighlightKind::String,
+                HighlightKind::Key,
+                HighlightKind::Number,
+            ]
+        );
+        assert_eq!(
+            doc.highlight_utf16_triplets().unwrap(),
+            vec![1, 4, 1, 5, 9, 2, 10, 13, 1, 14, 16, 3]
+        );
+
+        assert!(doc.undo().unwrap());
+        assert_eq!(doc.text(), r#"{"a":"🦀","n":1}"#);
+        assert_eq!(doc.cursor_utf16(), 15);
+
+        assert!(doc.redo().unwrap());
+        assert_eq!(doc.text(), r#"{"a":"🦀","n":42}"#);
+        assert_eq!(doc.cursor_utf16(), 16);
+    }
+
+    #[test]
+    fn editor_document_rejects_mid_surrogate_utf16_offsets() {
+        let mut doc = EditorDocument::from_text(r#"{"e":"🦀"}"#).unwrap();
+        // Crab emoji starts at UTF-16 index 6 and takes 2 UTF-16 code units (6..8).
+        let err = doc.replace_utf16(7, 7, "x").unwrap_err();
+        assert_eq!(
+            err,
+            DocumentError::InvalidUtf16Offset {
+                offset: 7,
+                len_utf16: 10
+            }
+        );
+        assert_eq!(doc.text(), r#"{"e":"🦀"}"#);
+    }
+
+    #[test]
+    fn editor_document_slices_around_cursor_without_cloning_whole_buffer() {
+        let mut doc = EditorDocument::from_text("hello 🦀 world").unwrap();
+        doc.set_cursor_utf16(8).unwrap();
+        let (before, after) = doc.slice_around_cursor_utf16(4, 3);
+        assert_eq!(before, "o 🦀");
+        assert_eq!(after, " wo");
     }
 }
