@@ -429,10 +429,15 @@ pub struct SyntaxHighlighter {
 }
 
 impl SyntaxHighlighter {
+    #[cfg(test)]
     pub fn new() -> Result<Self, SyntaxError> {
+        Self::from_language(tree_sitter_json::LANGUAGE.into())
+    }
+
+    pub fn from_language(language: Language) -> Result<Self, SyntaxError> {
         let mut parser = Parser::new();
         parser
-            .set_language(&tree_sitter_json::LANGUAGE.into())
+            .set_language(&language)
             .map_err(|_| SyntaxError::LanguageUnavailable)?;
         let source = String::new();
         let tree = parser
