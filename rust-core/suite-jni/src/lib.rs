@@ -664,7 +664,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeR
         };
         with_session(pointer, |session| {
             let count = session
-                .doc
+                .doc_mut()
                 .replace_all(&pattern, &replacement, use_regex == JNI_TRUE)
                 .unwrap_or(0);
             if count > 0 {
@@ -754,7 +754,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeL
         };
         with_session(pointer, |session| {
             let ok = session
-                .doc
+                .doc_mut()
                 .load_dynamic_language(LanguageSpec {
                     name,
                     so_path: PathBuf::from(library_path),
@@ -848,7 +848,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeD
         };
         with_session(pointer, |session| {
             let ok = session
-                .doc
+                .doc_mut()
                 .delete_surrounding_utf16(before, after)
                 .unwrap_or(false);
             if ok {
@@ -1061,7 +1061,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeT
         with_session(pointer, |session| {
             let (target_line, approx_col) = screen_coords_to_line_byte_col(session, x, y);
             let _ = session
-                .doc
+                .doc_mut()
                 .move_cursor_to_line_byte_col(target_line, approx_col);
             session.render_now();
         });
@@ -1624,7 +1624,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativ
             if let SuiteEvent::OpenLocation { line, col, .. } = event {
                 with_session(editor_ptr, |editor| {
                     let _ = editor
-                        .doc
+                        .doc_mut()
                         .move_cursor_to_line_byte_col(line.saturating_sub(1), col.saturating_sub(1));
                     editor.render_now();
                     handled = true;
@@ -1649,7 +1649,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativ
     terminal_ptr: jlong,
 ) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
-        let selection = with_session(editor_ptr, |editor| editor.doc.selected_text())
+        let selection = with_session(editor_ptr, |editor| editor.doc().selected_text())
             .filter(|s| !s.is_empty());
         let Some(cmd) = selection else {
             return JNI_FALSE;
@@ -1690,7 +1690,7 @@ mod tests {
     #[test]
     fn terminal_session_bridges_open_location_to_editor() {
         let mut editor = EditorSession::new().unwrap();
-        editor.doc.set_text("{\n  \"line\": 2\n}").unwrap();
+        editor.doc_mut().set_text("{\n  \"line\": 2\n}").unwrap();
         let term = TerminalSession::new(None).unwrap();
         term.pty
             .emulator()
