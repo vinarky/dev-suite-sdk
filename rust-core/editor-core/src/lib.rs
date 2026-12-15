@@ -1628,8 +1628,8 @@ fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan
 mod tests {
     use super::{
         filter_command_palette, BufferError, DocumentError, EditorDocument, HighlightKind,
-        LanguageRegistry, LanguageSpec, NativeHandle, SuiteTheme, SyntaxError, SyntaxHighlighter,
-        TextBuffer,
+        LanguageRegistry, LanguageSpec, NativeHandle, RgbaColor, SuiteTheme, SyntaxError,
+        SyntaxHighlighter, TextBuffer,
     };
     use std::path::PathBuf;
 
