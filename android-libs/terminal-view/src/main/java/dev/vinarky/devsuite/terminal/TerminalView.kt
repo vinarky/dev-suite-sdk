@@ -1,0 +1,145 @@
+package dev.vinarky.devsuite.terminal
+
+import android.content.Context
+import android.text.InputType
+import android.util.AttributeSet
+import android.view.GestureDetector
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import dev.vinarky.devsuite.core.EditorNativeHandle
+import dev.vinarky.devsuite.core.TerminalNativeHandle
+
+class TerminalView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : SurfaceView(context, attrs), SurfaceHolder.Callback, AutoCloseable {
+
+    private val terminal = TerminalNativeHandle.create()
+    private var linkedEditor: EditorNativeHandle? = null
+
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                val matchedLocation = terminal.tapAt(e.x, e.y)
+                if (matchedLocation) {
+                    linkedEditor?.let { terminal.dispatchToEditor(it) }
+                }
+                requestFocus()
+                showSoftInput()
+                return true
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float,
+            ): Boolean {
+                terminal.scrollBy(-distanceY)
+                return true
+            }
+        },
+    )
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        holder.addCallback(this)
+    }
+
+    fun linkEditor(editorHandle: EditorNativeHandle) {
+        linkedEditor = editorHandle
+    }
+
+    fun sendCommand(command: String): Boolean =
+        terminal.writeBytes((command + "\n").toByteArray(Charsets.UTF_8))
+
+    fun sendRawBytes(bytes: ByteArray): Boolean = terminal.writeBytes(bytes)
+
+    fun runLinkedEditorSelection(): Boolean =
+        linkedEditor?.let { terminal.runEditorSelection(it) } ?: false
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        terminal.attachSurface(
+            holder.surface,
+            width.coerceAtLeast(1),
+            height.coerceAtLeast(1),
+            resources.displayMetrics.density,
+        )
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        terminal.resizeSurface(width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        terminal.detachSurface()
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        return TerminalInputConnection()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean =
+        gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+
+    override fun close() {
+        terminal.close()
+    }
+
+    private fun showSoftInput() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private inner class TerminalInputConnection : BaseInputConnection(this, false) {
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            val payload = text?.toString().orEmpty()
+            if (payload.isEmpty()) return true
+            return terminal.writeBytes(payload.toByteArray(Charsets.UTF_8))
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (beforeLength > 0) {
+                return terminal.writeBytes(ByteArray(beforeLength) { 0x7f })
+            }
+            return true
+        }
+
+        override fun sendKeyEvent(event: KeyEvent): Boolean {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val seq: ByteArray? = when (event.keyCode) {
+                    KeyEvent.KEYCODE_ENTER -> byteArrayOf('\r'.code.toByte())
+                    KeyEvent.KEYCODE_DEL -> byteArrayOf(0x7f)
+                    KeyEvent.KEYCODE_TAB -> byteArrayOf('\t'.code.toByte())
+                    KeyEvent.KEYCODE_ESCAPE -> byteArrayOf(0x1b)
+                    KeyEvent.KEYCODE_DPAD_UP -> "\u001b[A".toByteArray()
+                    KeyEvent.KEYCODE_DPAD_DOWN -> "\u001b[B".toByteArray()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001b[C".toByteArray()
+                    KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D".toByteArray()
+                    else -> {
+                        val ch = event.unicodeChar
+                        if (ch > 0) String(Character.toChars(ch)).toByteArray(Charsets.UTF_8) else null
+                    }
+                }
+                if (seq != null) {
+                    return terminal.writeBytes(seq)
+                }
+            }
+            return super.sendKeyEvent(event)
+        }
+    }
+}

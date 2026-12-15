@@ -133,6 +133,8 @@ class EditorView @JvmOverloads constructor(
         return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
     }
 
+    fun nativeHandle(): EditorNativeHandle = editor
+
     fun setText(source: String): Boolean {
         clearComposingRange()
         return editor.setText(source)

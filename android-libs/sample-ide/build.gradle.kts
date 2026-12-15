@@ -27,4 +27,5 @@ android {
 
 dependencies {
     implementation(project(":editor-view"))
+    implementation(project(":terminal-view"))
 }

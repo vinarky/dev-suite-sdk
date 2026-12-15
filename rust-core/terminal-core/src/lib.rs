@@ -1,0 +1,681 @@
+use shared_abi::{RenderFrame, RenderLine, RgbaColor, StyledSpan, SuiteEvent, SuiteEventBus};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use vte::{Params, Parser, Perform};
+
+const DEFAULT_FG: RgbaColor = RgbaColor::new(220, 223, 228, 255);
+const DEFAULT_BG: RgbaColor = RgbaColor::new(22, 25, 31, 255);
+const MAX_SCROLLBACK: usize = 2000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalCell {
+    pub ch: char,
+    pub fg: RgbaColor,
+    pub bg: RgbaColor,
+}
+
+impl Default for TerminalCell {
+    fn default() -> Self {
+        Self {
+            ch: ' ',
+            fg: DEFAULT_FG,
+            bg: DEFAULT_BG,
+        }
+    }
+}
+
+pub struct TerminalEmulator {
+    cols: usize,
+    rows: usize,
+    grid: Vec<Vec<TerminalCell>>,
+    scrollback: VecDeque<Vec<TerminalCell>>,
+    cursor_row: usize,
+    cursor_col: usize,
+    current_fg: RgbaColor,
+    current_bg: RgbaColor,
+    parser: Parser,
+}
+
+impl TerminalEmulator {
+    pub fn new(cols: usize, rows: usize) -> Self {
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        Self {
+            cols,
+            rows,
+            grid: vec![vec![TerminalCell::default(); cols]; rows],
+            scrollback: VecDeque::new(),
+            cursor_row: 0,
+            cursor_col: 0,
+            current_fg: DEFAULT_FG,
+            current_bg: DEFAULT_BG,
+            parser: Parser::new(),
+        }
+    }
+
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn scrollback_len(&self) -> usize {
+        self.scrollback.len()
+    }
+
+    pub fn cursor(&self) -> (usize, usize) {
+        (self.cursor_row, self.cursor_col)
+    }
+
+    pub fn feed_bytes(&mut self, bytes: &[u8]) {
+        let mut parser = std::mem::take(&mut self.parser);
+        for &byte in bytes {
+            parser.advance(self, byte);
+        }
+        self.parser = parser;
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let new_cols = cols.max(1);
+        let new_rows = rows.max(1);
+        for row in &mut self.grid {
+            row.resize(new_cols, TerminalCell::default());
+        }
+        while self.grid.len() < new_rows {
+            self.grid.push(vec![TerminalCell::default(); new_cols]);
+        }
+        while self.grid.len() > new_rows {
+            if self.cursor_row > 0 {
+                let top = self.grid.remove(0);
+                self.push_scrollback(top);
+                self.cursor_row = self.cursor_row.saturating_sub(1);
+            } else {
+                self.grid.pop();
+            }
+        }
+        self.cols = new_cols;
+        self.rows = new_rows;
+        self.cursor_row = self.cursor_row.min(new_rows - 1);
+        self.cursor_col = self.cursor_col.min(new_cols - 1);
+    }
+
+    pub fn line_text(&self, visible_row: usize) -> Option<String> {
+        self.grid
+            .get(visible_row)
+            .map(|row| row_cells_to_string(row).0)
+    }
+
+    pub fn build_render_frame(&self, scroll_offset_lines: usize, density: f32) -> RenderFrame {
+        let scale = density.max(1.0);
+        let font_size = 13.0 * scale;
+        let line_height = font_size * 1.35;
+
+        let total_history = self.scrollback.len();
+        let total_lines = total_history + self.rows;
+        let clamped_scroll = scroll_offset_lines.min(total_history);
+        let first_visible_line = total_history.saturating_sub(clamped_scroll);
+
+        let mut lines = Vec::with_capacity(self.rows);
+        let mut cursor_byte_in_line = 0;
+
+        for offset in 0..self.rows {
+            let abs_line = first_visible_line + offset;
+            let cells: &[TerminalCell] = if abs_line < total_history {
+                self.scrollback[abs_line].as_slice()
+            } else {
+                let grid_idx = abs_line - total_history;
+                self.grid[grid_idx].as_slice()
+            };
+
+            let (text, spans, col_bytes) = row_cells_to_styled(cells);
+            if abs_line == total_history + self.cursor_row {
+                cursor_byte_in_line = col_bytes
+                    .get(self.cursor_col)
+                    .copied()
+                    .unwrap_or(text.len());
+            }
+
+            lines.push(RenderLine {
+                line_number: abs_line + 1,
+                text,
+                spans,
+            });
+        }
+
+        RenderFrame {
+            lines,
+            total_lines,
+            first_visible_line,
+            cursor_line: Some(total_history + self.cursor_row),
+            cursor_byte_in_line,
+            selection: None,
+            scroll_x: 0.0,
+            scroll_y: (first_visible_line as f32) * line_height,
+            line_height,
+            font_size,
+            gutter_width: 0.0,
+            background: DEFAULT_BG,
+            gutter_background: DEFAULT_BG,
+            gutter_text: RgbaColor::new(90, 98, 112, 255),
+            default_text: DEFAULT_FG,
+            cursor_color: RgbaColor::new(152, 195, 121, 255),
+            selection_color: RgbaColor::new(62, 68, 81, 180),
+        }
+    }
+
+    fn push_scrollback(&mut self, row: Vec<TerminalCell>) {
+        if self.scrollback.len() >= MAX_SCROLLBACK {
+            self.scrollback.pop_front();
+        }
+        self.scrollback.push_back(row);
+    }
+
+    fn newline(&mut self) {
+        if self.cursor_row + 1 < self.rows {
+            self.cursor_row += 1;
+        } else {
+            let top = self.grid.remove(0);
+            self.push_scrollback(top);
+            self.grid.push(vec![TerminalCell::default(); self.cols]);
+        }
+    }
+
+    fn put_char(&mut self, ch: char) {
+        if self.cursor_col >= self.cols {
+            self.cursor_col = 0;
+            self.newline();
+        }
+        if let Some(cell) = self
+            .grid
+            .get_mut(self.cursor_row)
+            .and_then(|r| r.get_mut(self.cursor_col))
+        {
+            cell.ch = ch;
+            cell.fg = self.current_fg;
+            cell.bg = self.current_bg;
+        }
+        self.cursor_col += 1;
+    }
+
+    fn apply_sgr(&mut self, params: &Params) {
+        let mut iter = params.iter();
+        while let Some(param) = iter.next() {
+            let code = param[0];
+            match code {
+                0 => {
+                    self.current_fg = DEFAULT_FG;
+                    self.current_bg = DEFAULT_BG;
+                }
+                30..=37 => self.current_fg = ansi_16_color((code - 30) as u8, false),
+                39 => self.current_fg = DEFAULT_FG,
+                40..=47 => self.current_bg = ansi_16_color((code - 40) as u8, false),
+                49 => self.current_bg = DEFAULT_BG,
+                90..=97 => self.current_fg = ansi_16_color((code - 90) as u8, true),
+                100..=107 => self.current_bg = ansi_16_color((code - 100) as u8, true),
+                38 | 48 => {
+                    let is_fg = code == 38;
+                    if let Some(mode) = iter.next().and_then(|p| p.first().copied()) {
+                        let color = match mode {
+                            5 => iter
+                                .next()
+                                .and_then(|p| p.first().copied())
+                                .map(|idx| ansi_256_color(idx as u8)),
+                            2 => {
+                                let r = iter.next().and_then(|p| p.first().copied());
+                                let g = iter.next().and_then(|p| p.first().copied());
+                                let b = iter.next().and_then(|p| p.first().copied());
+                                match (r, g, b) {
+                                    (Some(r), Some(g), Some(b)) => {
+                                        Some(RgbaColor::new(r as u8, g as u8, b as u8, 255))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some(c) = color {
+                            if is_fg {
+                                self.current_fg = c;
+                            } else {
+                                self.current_bg = c;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Perform for TerminalEmulator {
+    fn print(&mut self, ch: char) {
+        self.put_char(ch);
+    }
+
+    fn execute(&mut self, byte: u8) {
+        match byte {
+            b'\n' | 0x0B | 0x0C => self.newline(),
+            b'\r' => self.cursor_col = 0,
+            0x08 => self.cursor_col = self.cursor_col.saturating_sub(1),
+            b'\t' => {
+                let next_tab = ((self.cursor_col / 8) + 1) * 8;
+                while self.cursor_col < next_tab.min(self.cols) {
+                    self.put_char(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, _intermediates: &[u8], _ignore: bool, action: char) {
+        let first = params.iter().next().and_then(|p| p.first().copied()).unwrap_or(0);
+        match action {
+            'A' => self.cursor_row = self.cursor_row.saturating_sub(first.max(1) as usize),
+            'B' => self.cursor_row = (self.cursor_row + first.max(1) as usize).min(self.rows - 1),
+            'C' => self.cursor_col = (self.cursor_col + first.max(1) as usize).min(self.cols - 1),
+            'D' => self.cursor_col = self.cursor_col.saturating_sub(first.max(1) as usize),
+            'H' | 'f' => {
+                let mut iter = params.iter();
+                let r = iter.next().and_then(|p| p.first().copied()).unwrap_or(1).max(1) as usize;
+                let c = iter.next().and_then(|p| p.first().copied()).unwrap_or(1).max(1) as usize;
+                self.cursor_row = (r - 1).min(self.rows - 1);
+                self.cursor_col = (c - 1).min(self.cols - 1);
+            }
+            'J' => match first {
+                0 => {
+                    for cell in &mut self.grid[self.cursor_row][self.cursor_col..] {
+                        *cell = TerminalCell::default();
+                    }
+                    for row in &mut self.grid[self.cursor_row + 1..] {
+                        row.fill(TerminalCell::default());
+                    }
+                }
+                2 | 3 => {
+                    for row in &mut self.grid {
+                        row.fill(TerminalCell::default());
+                    }
+                }
+                _ => {}
+            },
+            'K' => match first {
+                0 => {
+                    for cell in &mut self.grid[self.cursor_row][self.cursor_col..] {
+                        *cell = TerminalCell::default();
+                    }
+                }
+                1 => {
+                    for cell in &mut self.grid[self.cursor_row][..=self.cursor_col.min(self.cols - 1)] {
+                        *cell = TerminalCell::default();
+                    }
+                }
+                2 => self.grid[self.cursor_row].fill(TerminalCell::default()),
+                _ => {}
+            },
+            'm' => {
+                if params.is_empty() {
+                    self.current_fg = DEFAULT_FG;
+                    self.current_bg = DEFAULT_BG;
+                } else {
+                    self.apply_sgr(params);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn row_cells_to_string(cells: &[TerminalCell]) -> (String, Vec<usize>) {
+    let mut text = String::with_capacity(cells.len());
+    let mut col_bytes = Vec::with_capacity(cells.len() + 1);
+    for cell in cells {
+        col_bytes.push(text.len());
+        text.push(cell.ch);
+    }
+    col_bytes.push(text.len());
+    (text, col_bytes)
+}
+
+fn row_cells_to_styled(cells: &[TerminalCell]) -> (String, Vec<StyledSpan>, Vec<usize>) {
+    let (text, col_bytes) = row_cells_to_string(cells);
+    let mut spans = Vec::new();
+    let mut current_start: Option<(usize, RgbaColor)> = None;
+
+    for (idx, cell) in cells.iter().enumerate() {
+        let byte_start = col_bytes[idx];
+        match current_start {
+            Some((start, color)) if color == cell.fg => {
+                let _ = (start, byte_start);
+            }
+            Some((start, color)) => {
+                if color != DEFAULT_FG {
+                    spans.push(StyledSpan {
+                        start_byte: start,
+                        end_byte: byte_start,
+                        color,
+                    });
+                }
+                current_start = Some((byte_start, cell.fg));
+            }
+            None => current_start = Some((byte_start, cell.fg)),
+        }
+    }
+
+    if let Some((start, color)) = current_start {
+        if color != DEFAULT_FG && start < text.len() {
+            spans.push(StyledSpan {
+                start_byte: start,
+                end_byte: text.len(),
+                color,
+            });
+        }
+    }
+
+    (text, spans, col_bytes)
+}
+
+fn ansi_16_color(index: u8, bright: bool) -> RgbaColor {
+    match (index, bright) {
+        (0, false) => RgbaColor::new(40, 44, 52, 255),
+        (1, false) => RgbaColor::new(224, 108, 117, 255),
+        (2, false) => RgbaColor::new(152, 195, 121, 255),
+        (3, false) => RgbaColor::new(229, 192, 123, 255),
+        (4, false) => RgbaColor::new(97, 175, 239, 255),
+        (5, false) => RgbaColor::new(198, 120, 221, 255),
+        (6, false) => RgbaColor::new(86, 182, 194, 255),
+        (7, false) => RgbaColor::new(171, 178, 191, 255),
+        (0, true) => RgbaColor::new(92, 99, 112, 255),
+        (1, true) => RgbaColor::new(240, 128, 137, 255),
+        (2, true) => RgbaColor::new(172, 215, 141, 255),
+        (3, true) => RgbaColor::new(245, 212, 143, 255),
+        (4, true) => RgbaColor::new(125, 195, 255, 255),
+        (5, true) => RgbaColor::new(218, 145, 240, 255),
+        (6, true) => RgbaColor::new(110, 206, 218, 255),
+        _ => RgbaColor::new(255, 255, 255, 255),
+    }
+}
+
+fn ansi_256_color(idx: u8) -> RgbaColor {
+    match idx {
+        0..=7 => ansi_16_color(idx, false),
+        8..=15 => ansi_16_color(idx - 8, true),
+        16..=231 => {
+            let n = idx - 16;
+            let r = (n / 36) * 51;
+            let g = ((n % 36) / 6) * 51;
+            let b = (n % 6) * 51;
+            RgbaColor::new(r, g, b, 255)
+        }
+        232..=255 => {
+            let v = 8 + (idx - 232) * 10;
+            RgbaColor::new(v, v, v, 255)
+        }
+    }
+}
+
+pub fn detect_error_location(line_text: &str) -> Option<(String, usize, usize)> {
+    for token in line_text.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '\'' | '"'));
+        let parts: Vec<&str> = cleaned.split(':').collect();
+        if parts.len() >= 2 {
+            let path = parts[0];
+            if !path.contains('.') && !path.contains('/') {
+                continue;
+            }
+            if let Ok(line) = parts[1].parse::<usize>() {
+                let col = parts
+                    .get(2)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1);
+                return Some((path.to_owned(), line, col));
+            }
+        }
+    }
+    None
+}
+
+pub fn emit_location_if_detected(line_text: &str, bus: &SuiteEventBus) -> bool {
+    if let Some((path, line, col)) = detect_error_location(line_text) {
+        bus.publish(SuiteEvent::OpenLocation { path, line, col });
+        true
+    } else {
+        false
+    }
+}
+
+pub struct PtySession {
+    emulator: Arc<Mutex<TerminalEmulator>>,
+    #[cfg(unix)]
+    master_fd: libc::c_int,
+    #[cfg(unix)]
+    child_pid: libc::pid_t,
+}
+
+impl PtySession {
+    pub fn spawn(
+        cols: usize,
+        rows: usize,
+        on_dirty: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let emulator = Arc::new(Mutex::new(TerminalEmulator::new(cols, rows)));
+        #[cfg(unix)]
+        {
+            Self::spawn_unix(emulator, cols, rows, on_dirty)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = on_dirty;
+            Ok(Self { emulator })
+        }
+    }
+
+    pub fn emulator(&self) -> &Arc<Mutex<TerminalEmulator>> {
+        &self.emulator
+    }
+
+    pub fn write_bytes(&self, data: &[u8]) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            let mut offset = 0;
+            while offset < data.len() {
+                let written = unsafe {
+                    libc::write(
+                        self.master_fd,
+                        data[offset..].as_ptr().cast(),
+                        data.len() - offset,
+                    )
+                };
+                if written < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                offset += written as usize;
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let mut guard = self
+                .emulator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.feed_bytes(data);
+            Ok(())
+        }
+    }
+
+    pub fn resize(&self, cols: usize, rows: usize) {
+        {
+            let mut guard = self
+                .emulator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.resize(cols, rows);
+        }
+        #[cfg(unix)]
+        unsafe {
+            let ws = libc::winsize {
+                ws_row: rows.max(1) as u16,
+                ws_col: cols.max(1) as u16,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            libc::ioctl(self.master_fd, libc::TIOCSWINSZ, &ws);
+        }
+    }
+
+    #[cfg(unix)]
+    fn spawn_unix(
+        emulator: Arc<Mutex<TerminalEmulator>>,
+        cols: usize,
+        rows: usize,
+        on_dirty: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        use std::ffi::CString;
+
+        let mut master_fd: libc::c_int = -1;
+        let mut slave_fd: libc::c_int = -1;
+        let mut ws = libc::winsize {
+            ws_row: rows.max(1) as u16,
+            ws_col: cols.max(1) as u16,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+
+        let rc = unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut ws,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            unsafe {
+                libc::close(master_fd);
+                libc::close(slave_fd);
+            }
+            return Err(std::io::Error::last_os_error());
+        }
+
+        if pid == 0 {
+            unsafe {
+                libc::close(master_fd);
+                libc::setsid();
+                libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0);
+                libc::dup2(slave_fd, libc::STDIN_FILENO);
+                libc::dup2(slave_fd, libc::STDOUT_FILENO);
+                libc::dup2(slave_fd, libc::STDERR_FILENO);
+                if slave_fd > libc::STDERR_FILENO {
+                    libc::close(slave_fd);
+                }
+
+                let shell_path = if std::path::Path::new("/system/bin/sh").exists() {
+                    "/system/bin/sh"
+                } else {
+                    "/bin/sh"
+                };
+                if let Ok(c_shell) = CString::new(shell_path) {
+                    let argv = [c_shell.as_ptr(), std::ptr::null()];
+                    libc::execv(c_shell.as_ptr(), argv.as_ptr());
+                }
+                libc::_exit(127);
+            }
+        }
+
+        unsafe {
+            libc::close(slave_fd);
+        }
+
+        let reader_emu = Arc::clone(&emulator);
+        let _ = std::thread::Builder::new()
+            .name("devsuite-pty-reader".to_owned())
+            .spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = unsafe { libc::read(master_fd, buf.as_mut_ptr().cast(), buf.len()) };
+                    if n <= 0 {
+                        break;
+                    }
+                    {
+                        let mut guard = reader_emu
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.feed_bytes(&buf[..n as usize]);
+                    }
+                    on_dirty();
+                }
+            });
+
+        Ok(Self {
+            emulator,
+            master_fd,
+            child_pid: pid,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.master_fd);
+            libc::kill(self.child_pid, libc::SIGHUP);
+            libc::waitpid(self.child_pid, std::ptr::null_mut(), libc::WNOHANG);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_error_location, emit_location_if_detected, TerminalEmulator};
+    use shared_abi::{RgbaColor, SuiteEvent, SuiteEventBus};
+
+    #[test]
+    fn parses_ansi_colors_cursor_and_scrollback() {
+        let mut term = TerminalEmulator::new(20, 3);
+        term.feed_bytes(b"\x1b[31mERR\x1b[0m\r\nline2\r\nline3\r\nline4");
+
+        assert_eq!(term.scrollback_len(), 1);
+        assert_eq!(term.line_text(0).unwrap().trim_end(), "line2");
+        assert_eq!(term.line_text(2).unwrap().trim_end(), "line4");
+
+        let frame = term.build_render_frame(1, 2.0);
+        assert_eq!(frame.first_visible_line, 0);
+        assert_eq!(frame.lines[0].text.trim_end(), "ERR");
+        assert_eq!(frame.lines[0].spans[0].color, RgbaColor::new(224, 108, 117, 255));
+    }
+
+    #[test]
+    fn supports_256_and_truecolor_sgr() {
+        let mut term = TerminalEmulator::new(16, 2);
+        term.feed_bytes(b"\x1b[38;2;10;20;30mRGB\x1b[0m");
+        let frame = term.build_render_frame(0, 1.0);
+        assert_eq!(frame.lines[0].spans[0].color, RgbaColor::new(10, 20, 30, 255));
+    }
+
+    #[test]
+    fn detects_error_location_and_publishes_to_event_bus() {
+        let bus = SuiteEventBus::new();
+        assert!(emit_location_if_detected("  --> src/main.rs:42:10", &bus));
+        assert_eq!(
+            detect_error_location("at foo (src/App.kt:19)"),
+            Some(("src/App.kt".to_owned(), 19, 1))
+        );
+        assert_eq!(
+            bus.drain(),
+            vec![SuiteEvent::OpenLocation {
+                path: "src/main.rs".to_owned(),
+                line: 42,
+                col: 10
+            }]
+        );
+    }
+}
