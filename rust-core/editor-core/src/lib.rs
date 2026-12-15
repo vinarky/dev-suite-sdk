@@ -1365,13 +1365,15 @@ mod tests {
 
     #[test]
     fn editor_document_highlights_rust_python_java_and_plaintext() {
-        let mut doc =
-            EditorDocument::from_text_with_language("fn main() {\n    let x = 42;\n}", LanguageId::Rust)
-                .unwrap();
+        let mut doc = EditorDocument::from_text_with_language(
+            "fn main() {\n    let x = \"hello\";\n}",
+            LanguageId::Rust,
+        )
+        .unwrap();
         let rust_kinds: Vec<_> = doc.highlights().into_iter().map(|s| s.kind).collect();
         assert!(rust_kinds.contains(&HighlightKind::Keyword));
         assert!(rust_kinds.contains(&HighlightKind::Function));
-        assert!(rust_kinds.contains(&HighlightKind::Number));
+        assert!(rust_kinds.contains(&HighlightKind::String));
 
         doc.set_language(LanguageId::Python).unwrap();
         doc.set_text("def greet():\n    return \"hi\"\n").unwrap();
