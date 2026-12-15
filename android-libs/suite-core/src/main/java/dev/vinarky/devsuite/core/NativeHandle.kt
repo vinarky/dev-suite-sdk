@@ -19,12 +19,30 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
-    fun replace(startByte: Int, endByte: Int, replacement: String): Boolean {
+    fun replaceUtf16(startUtf16: Int, endUtf16: Int, replacement: String): Boolean {
         val handle = pointer
         return handle != 0L &&
-            startByte >= 0 &&
-            endByte >= startByte &&
-            nativeReplace(handle, startByte.toLong(), endByte.toLong(), replacement)
+            startUtf16 >= 0 &&
+            endUtf16 >= startUtf16 &&
+            nativeReplaceUtf16(handle, startUtf16, endUtf16, replacement)
+    }
+
+    @Synchronized
+    fun undo(): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeUndo(handle)
+    }
+
+    @Synchronized
+    fun redo(): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeRedo(handle)
+    }
+
+    @Synchronized
+    fun getText(): String {
+        val handle = pointer
+        return if (handle == 0L) "" else nativeGetText(handle).orEmpty()
     }
 
     @Synchronized
@@ -47,12 +65,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
 
     private external fun nativeSetText(pointer: Long, text: String): Boolean
 
-    private external fun nativeReplace(
+    private external fun nativeReplaceUtf16(
         pointer: Long,
-        startByte: Long,
-        endByte: Long,
+        startUtf16: Int,
+        endUtf16: Int,
         replacement: String,
     ): Boolean
+
+    private external fun nativeUndo(pointer: Long): Boolean
+
+    private external fun nativeRedo(pointer: Long): Boolean
+
+    private external fun nativeGetText(pointer: Long): String?
 
     private external fun nativeHighlights(pointer: Long): IntArray
 

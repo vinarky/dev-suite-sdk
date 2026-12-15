@@ -1,7 +1,7 @@
 use core::ffi::c_void;
-use editor_core::{HighlightSpan, SyntaxHighlighter};
+use editor_core::EditorDocument;
 use jni::objects::{JObject, JString};
-use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jintArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
@@ -17,14 +17,14 @@ pub extern "system" fn JNI_OnLoad(_vm: *mut c_void, _reserved: *mut c_void) -> i
     JNI_VERSION_1_6
 }
 
-type EditorHandle = Arc<Mutex<SyntaxHighlighter>>;
+type EditorHandle = Arc<Mutex<EditorDocument>>;
 
 fn editor_handle(pointer: jlong) -> Option<EditorHandle> {
     if pointer == 0 {
         return None;
     }
 
-    let pointer = pointer as *const Mutex<SyntaxHighlighter>;
+    let pointer = pointer as *const Mutex<EditorDocument>;
     unsafe {
         Arc::increment_strong_count(pointer);
         Some(Arc::from_raw(pointer))
@@ -33,32 +33,13 @@ fn editor_handle(pointer: jlong) -> Option<EditorHandle> {
 
 fn with_editor<R>(
     pointer: jlong,
-    operation: impl FnOnce(&mut SyntaxHighlighter) -> R,
+    operation: impl FnOnce(&mut EditorDocument) -> R,
 ) -> Option<R> {
     let editor = editor_handle(pointer)?;
     let mut editor = editor
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Some(operation(&mut editor))
-}
-
-fn span_values(source: &str, spans: &[HighlightSpan]) -> Option<Vec<jint>> {
-    spans
-        .iter()
-        .flat_map(|span| [span.start_byte, span.end_byte])
-        .map(|offset| {
-            source
-                .get(..offset)
-                .and_then(|prefix| jint::try_from(prefix.encode_utf16().count()).ok())
-        })
-        .collect::<Option<Vec<_>>>()
-        .and_then(|offsets| {
-            let mut values = Vec::with_capacity(spans.len().checked_mul(3)?);
-            for (span, pair) in spans.iter().zip(offsets.chunks_exact(2)) {
-                values.extend_from_slice(&[pair[0], pair[1], span.kind as jint]);
-            }
-            Some(values)
-        })
 }
 
 fn java_string(env: &JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
@@ -94,7 +75,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeC
     _this: JObject,
 ) -> jlong {
     catch_unwind(|| {
-        SyntaxHighlighter::new()
+        EditorDocument::new()
             .ok()
             .map(|editor| Arc::into_raw(Arc::new(Mutex::new(editor))) as jlong)
             .unwrap_or(0)
@@ -112,7 +93,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if pointer != 0 {
             unsafe {
-                drop(Arc::from_raw(pointer as *const Mutex<SyntaxHighlighter>));
+                drop(Arc::from_raw(pointer as *const Mutex<EditorDocument>));
             }
         }
     }));
@@ -130,7 +111,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
         let Some(text) = java_string(&env, &text) else {
             return JNI_FALSE;
         };
-        with_editor(pointer, |editor| editor.set_source(&text).is_ok())
+        with_editor(pointer, |editor| editor.set_text(&text).is_ok())
             .filter(|success| *success)
             .map_or(JNI_FALSE, |_| JNI_TRUE)
     }))
@@ -139,17 +120,17 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeReplace(
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceUtf16(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
-    start_byte: jlong,
-    end_byte: jlong,
+    start_utf16: jint,
+    end_utf16: jint,
     replacement: JString,
 ) -> jboolean {
     catch_unwind(AssertUnwindSafe(|| {
-        let (Ok(start_byte), Ok(end_byte)) =
-            (usize::try_from(start_byte), usize::try_from(end_byte))
+        let (Ok(start_utf16), Ok(end_utf16)) =
+            (usize::try_from(start_utf16), usize::try_from(end_utf16))
         else {
             return JNI_FALSE;
         };
@@ -157,7 +138,9 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
             return JNI_FALSE;
         };
         with_editor(pointer, |editor| {
-            editor.replace(start_byte, end_byte, &replacement).is_ok()
+            editor
+                .replace_utf16(start_utf16, end_utf16, &replacement)
+                .is_ok()
         })
         .filter(|success| *success)
         .map_or(JNI_FALSE, |_| JNI_TRUE)
@@ -167,16 +150,62 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeUndo(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_editor(pointer, |editor| editor.undo().unwrap_or(false))
+            .filter(|changed| *changed)
+            .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeRedo(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_editor(pointer, |editor| editor.redo().unwrap_or(false))
+            .filter(|changed| *changed)
+            .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeGetText(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(text) = with_editor(pointer, |editor| editor.text()) else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text)
+            .map(JString::into_raw)
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
 pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeHighlights(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
-) -> jni::sys::jintArray {
+) -> jintArray {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let (source, spans) = with_editor(pointer, |editor| {
-            (editor.source().to_owned(), editor.highlights())
-        })?;
-        let values = span_values(&source, &spans)?;
+        let values = with_editor(pointer, |editor| editor.highlight_utf16_triplets())
+            .flatten()?;
         let length = jint::try_from(values.len()).ok()?;
         let array = env.new_int_array(length).ok()?;
         env.set_int_array_region(&array, 0, &values).ok()?;
@@ -189,6 +218,8 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeH
 
 #[cfg(test)]
 mod tests {
+    use editor_core::EditorDocument;
+
     #[test]
     fn reports_jni_version_1_6() {
         assert_eq!(
@@ -198,24 +229,15 @@ mod tests {
     }
 
     #[test]
-    fn converts_highlight_offsets_to_utf16_units() {
-        let source = r#""🦀" 7"#;
-        let spans = [
-            editor_core::HighlightSpan {
-                start_byte: 0,
-                end_byte: 6,
-                kind: editor_core::HighlightKind::String,
-            },
-            editor_core::HighlightSpan {
-                start_byte: 7,
-                end_byte: 8,
-                kind: editor_core::HighlightKind::Number,
-            },
-        ];
-
+    fn produces_utf16_highlight_triplets_and_supports_undo_redo() {
+        let mut doc = EditorDocument::from_text(r#"{"e":"🦀","n":7}"#).unwrap();
         assert_eq!(
-            super::span_values(source, &spans),
-            Some(vec![0, 4, 2, 5, 6, 3])
+            doc.highlight_utf16_triplets(),
+            Some(vec![1, 4, 1, 5, 9, 2, 10, 13, 1, 14, 15, 3])
         );
+        doc.replace_utf16(14, 15, "99").unwrap();
+        assert_eq!(doc.text(), r#"{"e":"🦀","n":99}"#);
+        assert!(doc.undo().unwrap());
+        assert_eq!(doc.text(), r#"{"e":"🦀","n":7}"#);
     }
 }

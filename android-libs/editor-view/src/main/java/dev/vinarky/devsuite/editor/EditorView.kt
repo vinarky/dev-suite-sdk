@@ -32,30 +32,30 @@ class EditorView @JvmOverloads constructor(
     fun setText(source: String): Boolean {
         if (!editor.setText(source)) return false
 
-        text = source
-        updateHighlights()
-        invalidate()
+        syncFromNative()
         return true
     }
 
     fun replaceText(startUtf16: Int, endUtf16: Int, replacement: String): Boolean {
-        if (
-            startUtf16 < 0 ||
-            endUtf16 < startUtf16 ||
-            endUtf16 > text.length ||
-            !isUtf16Boundary(startUtf16) ||
-            !isUtf16Boundary(endUtf16)
-        ) {
+        if (!editor.replaceUtf16(startUtf16, endUtf16, replacement)) {
             return false
         }
 
-        val startByte = text.substring(0, startUtf16).toByteArray(Charsets.UTF_8).size
-        val endByte = text.substring(0, endUtf16).toByteArray(Charsets.UTF_8).size
-        if (!editor.replace(startByte, endByte, replacement)) return false
+        syncFromNative()
+        return true
+    }
 
-        text = text.replaceRange(startUtf16, endUtf16, replacement)
-        updateHighlights()
-        invalidate()
+    fun undo(): Boolean {
+        if (!editor.undo()) return false
+
+        syncFromNative()
+        return true
+    }
+
+    fun redo(): Boolean {
+        if (!editor.redo()) return false
+
+        syncFromNative()
         return true
     }
 
@@ -79,10 +79,11 @@ class EditorView @JvmOverloads constructor(
         editor.close()
     }
 
-    private fun isUtf16Boundary(index: Int): Boolean =
-        index <= 0 ||
-            index >= text.length ||
-            !(text[index - 1].isHighSurrogate() && text[index].isLowSurrogate())
+    private fun syncFromNative() {
+        text = editor.getText()
+        updateHighlights()
+        invalidate()
+    }
 
     private fun updateHighlights() {
         val values = editor.highlights()

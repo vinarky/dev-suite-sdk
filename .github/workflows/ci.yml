@@ -27,11 +27,24 @@ jobs:
             echo "has_android=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Architecture guard (Cargo boundary check)
+        run: |
+          for manifest in rust-core/shared-abi/Cargo.toml rust-core/editor-core/Cargo.toml rust-core/terminal-core/Cargo.toml; do
+            if [ -f "$manifest" ] && grep -E '^[[:space:]]*(jni|ndk)[[:space:]]*=' "$manifest"; then
+              echo "Architecture violation: $manifest must not depend on jni or ndk"
+              exit 1
+            fi
+          done
+          if [ -f "rust-core/shared-abi/Cargo.toml" ] && grep -E '^[[:space:]]*(ropey|tree-sitter|wgpu|vte)[[:space:]]*=' rust-core/shared-abi/Cargo.toml; then
+            echo "Architecture violation: shared-abi must remain free of heavy dependencies"
+            exit 1
+          fi
+
       - name: Set up Rust toolchain
         if: steps.detect.outputs.has_rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, x86_64-linux-android
 
       - name: Rust cache
         if: steps.detect.outputs.has_rust == 'true'
@@ -58,10 +71,10 @@ jobs:
         working-directory: rust-core
         run: cargo test --workspace
 
-      - name: Build Rust Android libraries (arm64-v8a)
+      - name: Build Rust Android libraries (arm64-v8a, x86_64)
         if: steps.detect.outputs.has_rust == 'true'
         working-directory: rust-core
-        run: cargo ndk -t arm64-v8a -o ../android-libs/editor-view/build/generated/jniLibs build --release
+        run: cargo ndk -t arm64-v8a -t x86_64 -o ../android-libs/editor-view/build/generated/jniLibs build --release
 
       - name: Set up Java 17
         if: steps.detect.outputs.has_android == 'true'
