@@ -60,6 +60,8 @@ class TerminalView @JvmOverloads constructor(
         linkedEditor = editorHandle
     }
 
+    fun setTheme(themeName: String): Boolean = terminal.setTheme(themeName)
+
     fun sendCommand(command: String): Boolean =
         terminal.writeBytes((command + "\n").toByteArray(Charsets.UTF_8))
 

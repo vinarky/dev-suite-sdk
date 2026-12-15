@@ -1,5 +1,5 @@
-use shared_abi::{RenderFrame, RenderLine, RgbaColor, StyledSpan, SuiteEvent, SuiteEventBus};
-use std::collections::VecDeque;
+use shared_abi::{RenderFrame, RenderLine, RgbaColor, StyledSpan, SuiteEvent, SuiteEventBus, SuiteTheme};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use vte::{Params, Parser, Perform};
 
@@ -33,6 +33,9 @@ pub struct TerminalEmulator {
     cursor_col: usize,
     current_fg: RgbaColor,
     current_bg: RgbaColor,
+    theme: SuiteTheme,
+    active_hyperlink: Option<String>,
+    hyperlinks: HashMap<(usize, usize), String>,
     parser: Parser,
 }
 
@@ -40,6 +43,7 @@ impl TerminalEmulator {
     pub fn new(cols: usize, rows: usize) -> Self {
         let cols = cols.max(1);
         let rows = rows.max(1);
+        let theme = SuiteTheme::one_dark();
         Self {
             cols,
             rows,
@@ -49,8 +53,70 @@ impl TerminalEmulator {
             cursor_col: 0,
             current_fg: DEFAULT_FG,
             current_bg: DEFAULT_BG,
+            theme,
+            active_hyperlink: None,
+            hyperlinks: HashMap::new(),
             parser: Parser::new(),
         }
+    }
+
+    pub fn set_theme(&mut self, theme: SuiteTheme) {
+        self.theme = theme;
+    }
+
+    pub fn hyperlink_at(&self, visible_row: usize, col: usize) -> Option<&str> {
+        let abs_line = self.scrollback.len() + visible_row;
+        self.hyperlinks.get(&(abs_line, col)).map(String::as_str)
+    }
+
+    pub fn search_scrollback(&self, query: &str) -> Vec<(usize, usize)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut results = Vec::new();
+        for (idx, row) in self
+            .scrollback
+            .iter()
+            .chain(self.grid.iter())
+            .enumerate()
+        {
+            let (text, _) = row_cells_to_string(row);
+            for (byte_pos, _) in text.match_indices(query) {
+                let col = text[..byte_pos].chars().count();
+                results.push((idx, col));
+            }
+        }
+        results
+    }
+
+    pub fn extract_text(
+        &self,
+        start_row: usize,
+        start_col: usize,
+        end_row: usize,
+        end_col: usize,
+    ) -> String {
+        let (sr, sc, er, ec) = if (start_row, start_col) <= (end_row, end_col) {
+            (start_row, start_col, end_row, end_col)
+        } else {
+            (end_row, end_col, start_row, start_col)
+        };
+        let mut out = Vec::new();
+        for row_idx in sr..=er {
+            let Some(row) = self.grid.get(row_idx) else {
+                continue;
+            };
+            let from = if row_idx == sr { sc } else { 0 }.min(row.len());
+            let to = if row_idx == er {
+                ec.saturating_add(1)
+            } else {
+                row.len()
+            }
+            .min(row.len());
+            let slice: String = row[from..to].iter().map(|c| c.ch).collect();
+            out.push(slice.trim_end().to_owned());
+        }
+        out.join("\n")
     }
 
     pub fn cols(&self) -> usize {
@@ -156,12 +222,12 @@ impl TerminalEmulator {
             line_height,
             font_size,
             gutter_width: 0.0,
-            background: DEFAULT_BG,
-            gutter_background: DEFAULT_BG,
-            gutter_text: RgbaColor::new(90, 98, 112, 255),
-            default_text: DEFAULT_FG,
-            cursor_color: RgbaColor::new(152, 195, 121, 255),
-            selection_color: RgbaColor::new(62, 68, 81, 180),
+            background: self.theme.background,
+            gutter_background: self.theme.background,
+            gutter_text: self.theme.gutter_text,
+            default_text: self.theme.foreground,
+            cursor_color: self.theme.cursor,
+            selection_color: self.theme.selection,
         }
     }
 
@@ -195,6 +261,11 @@ impl TerminalEmulator {
             cell.ch = ch;
             cell.fg = self.current_fg;
             cell.bg = self.current_bg;
+        }
+        if let Some(uri) = self.active_hyperlink.as_ref() {
+            let abs_line = self.scrollback.len() + self.cursor_row;
+            self.hyperlinks
+                .insert((abs_line, self.cursor_col), uri.clone());
         }
         self.cursor_col += 1;
     }
@@ -267,6 +338,13 @@ impl Perform for TerminalEmulator {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+        if params.len() >= 3 && params[0] == b"8" {
+            let uri = String::from_utf8_lossy(params[2]).into_owned();
+            self.active_hyperlink = if uri.is_empty() { None } else { Some(uri) };
         }
     }
 
@@ -633,10 +711,66 @@ impl Drop for PtySession {
     }
 }
 
+#[derive(Default)]
+pub struct TerminalManager {
+    sessions: HashMap<usize, PtySession>,
+    active_id: Option<usize>,
+    next_id: usize,
+}
+
+impl TerminalManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn create_session(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        on_dirty: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<usize> {
+        let session = PtySession::spawn(cols, rows, on_dirty)?;
+        self.next_id += 1;
+        let id = self.next_id;
+        self.sessions.insert(id, session);
+        self.active_id = Some(id);
+        Ok(id)
+    }
+
+    pub fn switch_session(&mut self, id: usize) -> bool {
+        if self.sessions.contains_key(&id) {
+            self.active_id = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn close_session(&mut self, id: usize) -> bool {
+        let removed = self.sessions.remove(&id).is_some();
+        if self.active_id == Some(id) {
+            self.active_id = self.sessions.keys().copied().min();
+        }
+        removed
+    }
+
+    pub fn active_id(&self) -> Option<usize> {
+        self.active_id
+    }
+
+    pub fn active_session(&self) -> Option<&PtySession> {
+        self.active_id.and_then(|id| self.sessions.get(&id))
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{detect_error_location, emit_location_if_detected, TerminalEmulator};
-    use shared_abi::{RgbaColor, SuiteEvent, SuiteEventBus};
+    use super::{detect_error_location, emit_location_if_detected, TerminalEmulator, TerminalManager};
+    use shared_abi::{RgbaColor, SuiteEvent, SuiteEventBus, SuiteTheme};
 
     #[test]
     fn parses_ansi_colors_cursor_and_scrollback() {
@@ -677,5 +811,23 @@ mod tests {
                 col: 10
             }]
         );
+    }
+
+    #[test]
+    fn searches_scrollback_extracts_selection_and_parses_osc8_hyperlinks() {
+        let mut term = TerminalEmulator::new(32, 3);
+        term.set_theme(SuiteTheme::nord());
+        term.feed_bytes(
+            b"first error\r\nsecond line\r\n\x1b]8;;https://example.com\x07link\x1b]8;;\x07\r\nfourth",
+        );
+
+        let hits = term.search_scrollback("error");
+        assert_eq!(hits, vec![(0, 6)]);
+
+        assert_eq!(term.hyperlink_at(1, 0), Some("https://example.com"));
+        assert_eq!(term.extract_text(1, 0, 1, 3), "link");
+
+        let mgr = TerminalManager::new();
+        assert_eq!(mgr.session_count(), 0);
     }
 }

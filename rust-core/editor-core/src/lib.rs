@@ -1,6 +1,7 @@
-pub use shared_abi::{NativeHandle, RenderFrame, RenderLine, RgbaColor, StyledSpan};
+pub use shared_abi::{NativeHandle, RenderFrame, RenderLine, RgbaColor, StyledSpan, SuiteTheme};
 
 use libloading::Library;
+use regex::Regex;
 use ropey::Rope;
 use std::collections::HashMap;
 use std::fmt;
@@ -531,10 +532,12 @@ pub struct EditorDocument {
     buffer: TextBuffer,
     registry: LanguageRegistry,
     language_name: String,
+    theme: SuiteTheme,
     parser: Parser,
     query: Option<Query>,
     tree: Option<Tree>,
     cursor_byte: usize,
+    extra_cursors_byte: Vec<usize>,
     selection_anchor_byte: Option<usize>,
 }
 
@@ -568,12 +571,22 @@ impl EditorDocument {
             buffer,
             registry,
             language_name: normalized,
+            theme: SuiteTheme::one_dark(),
             parser,
             query,
             tree,
             cursor_byte: 0,
+            extra_cursors_byte: Vec::new(),
             selection_anchor_byte: None,
         })
+    }
+
+    pub fn set_theme(&mut self, theme: SuiteTheme) {
+        self.theme = theme;
+    }
+
+    pub fn theme(&self) -> SuiteTheme {
+        self.theme
     }
 
     pub fn language_name(&self) -> &str {
@@ -999,7 +1012,7 @@ impl EditorDocument {
                     line_spans.push(StyledSpan {
                         start_byte: rel_start,
                         end_byte: rel_end,
-                        color: highlight_color(span.kind),
+                        color: highlight_color(span.kind, &self.theme),
                     });
                 }
             }
@@ -1038,8 +1051,177 @@ impl EditorDocument {
             line_height,
             font_size,
             gutter_width,
-            ..RenderFrame::default()
+            background: self.theme.background,
+            gutter_background: self.theme.gutter_background,
+            gutter_text: self.theme.gutter_text,
+            default_text: self.theme.foreground,
+            cursor_color: self.theme.cursor,
+            selection_color: self.theme.selection,
         }
+    }
+
+    pub fn add_cursor_utf16(&mut self, utf16_offset: usize) -> Result<(), DocumentError> {
+        let byte_offset = self.utf16_to_byte(utf16_offset)?;
+        if byte_offset != self.cursor_byte && !self.extra_cursors_byte.contains(&byte_offset) {
+            self.extra_cursors_byte.push(byte_offset);
+        }
+        Ok(())
+    }
+
+    pub fn clear_extra_cursors(&mut self) {
+        self.extra_cursors_byte.clear();
+    }
+
+    pub fn cursor_count(&self) -> usize {
+        1 + self.extra_cursors_byte.len()
+    }
+
+    pub fn insert_at_all_cursors(&mut self, text: &str) -> Result<(), DocumentError> {
+        let mut offsets = Vec::with_capacity(self.cursor_count());
+        offsets.push(self.cursor_byte);
+        offsets.extend_from_slice(&self.extra_cursors_byte);
+        offsets.sort_unstable();
+        offsets.dedup();
+
+        for &offset in offsets.iter().rev() {
+            self.replace_bytes(offset, offset, text)?;
+        }
+        let delta = text.len();
+        let mut updated = Vec::with_capacity(offsets.len());
+        for (idx, offset) in offsets.into_iter().enumerate() {
+            updated.push(offset + (idx + 1) * delta);
+        }
+        self.cursor_byte = *updated.last().unwrap_or(&0);
+        self.extra_cursors_byte = updated[..updated.len().saturating_sub(1)].to_vec();
+        Ok(())
+    }
+
+    pub fn find_all(
+        &self,
+        pattern: &str,
+        use_regex: bool,
+    ) -> Result<Vec<(usize, usize)>, DocumentError> {
+        if pattern.is_empty() {
+            return Ok(Vec::new());
+        }
+        let content = self.text();
+        if use_regex {
+            let re = Regex::new(pattern).map_err(|_| BufferError::InvalidRange { start: 0, end: 0 })?;
+            Ok(re.find_iter(&content).map(|m| (m.start(), m.end())).collect())
+        } else {
+            Ok(content
+                .match_indices(pattern)
+                .map(|(start, slice)| (start, start + slice.len()))
+                .collect())
+        }
+    }
+
+    pub fn replace_all(
+        &mut self,
+        pattern: &str,
+        replacement: &str,
+        use_regex: bool,
+    ) -> Result<usize, DocumentError> {
+        let matches = self.find_all(pattern, use_regex)?;
+        let count = matches.len();
+        for (start, end) in matches.into_iter().rev() {
+            self.replace_bytes(start, end, replacement)?;
+        }
+        Ok(count)
+    }
+
+    pub fn find_matching_bracket(&self) -> Option<usize> {
+        let content = self.text();
+        let bytes = content.as_bytes();
+        let pos = self.cursor_byte.min(bytes.len().saturating_sub(1));
+        if bytes.is_empty() {
+            return None;
+        }
+        let (open, close, forward) = match bytes[pos] {
+            b'(' => (b'(', b')', true),
+            b'{' => (b'{', b'}', true),
+            b'[' => (b'[', b']', true),
+            b')' => (b'(', b')', false),
+            b'}' => (b'{', b'}', false),
+            b']' => (b'[', b']', false),
+            _ => return None,
+        };
+        let mut depth = 0isize;
+        if forward {
+            for (idx, &b) in bytes.iter().enumerate().skip(pos) {
+                if b == open {
+                    depth += 1;
+                } else if b == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(idx);
+                    }
+                }
+            }
+        } else {
+            for idx in (0..=pos).rev() {
+                if bytes[idx] == close {
+                    depth += 1;
+                } else if bytes[idx] == open {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn auto_indent_for_newline(&self) -> String {
+        let line_idx = self.buffer.rope.byte_to_line(self.cursor_byte);
+        let line_slice = self.buffer.rope.line(line_idx);
+        let line_str = line_slice.to_string();
+        let base_indent: String = line_str
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let line_start_byte = self.buffer.rope.line_to_byte(line_idx);
+        let before_cursor = &line_str[..self.cursor_byte.saturating_sub(line_start_byte).min(line_str.len())];
+        let trimmed = before_cursor.trim_end();
+        if trimmed.ends_with('{')
+            || trimmed.ends_with('(')
+            || trimmed.ends_with('[')
+            || trimmed.ends_with(':')
+        {
+            format!("{base_indent}  ")
+        } else {
+            base_indent
+        }
+    }
+
+    pub fn fold_ranges(&self) -> Vec<(usize, usize)> {
+        let Some(tree) = self.tree.as_ref() else {
+            return Vec::new();
+        };
+        let mut ranges = Vec::new();
+        collect_fold_ranges(tree.root_node(), &mut ranges);
+        ranges.sort_unstable();
+        ranges.dedup();
+        ranges
+    }
+
+    pub fn breadcrumbs_at_cursor(&self) -> Vec<String> {
+        let Some(tree) = self.tree.as_ref() else {
+            return Vec::new();
+        };
+        let mut node = tree
+            .root_node()
+            .descendant_for_byte_range(self.cursor_byte, self.cursor_byte);
+        let mut crumbs = Vec::new();
+        while let Some(current) = node {
+            if current.is_named() && current.kind() != "document" {
+                crumbs.push(current.kind().to_owned());
+            }
+            node = current.parent();
+        }
+        crumbs.reverse();
+        crumbs
     }
 
     fn utf16_to_byte(&self, utf16_offset: usize) -> Result<usize, DocumentError> {
@@ -1205,18 +1387,55 @@ fn point_at_rope(rope: &Rope, byte_offset: usize) -> Point {
     }
 }
 
-fn highlight_color(kind: HighlightKind) -> RgbaColor {
+fn highlight_color(kind: HighlightKind, theme: &SuiteTheme) -> RgbaColor {
     match kind {
-        HighlightKind::Key => RgbaColor::new(198, 120, 221, 255),
-        HighlightKind::String => RgbaColor::new(152, 195, 121, 255),
-        HighlightKind::Number => RgbaColor::new(209, 154, 102, 255),
-        HighlightKind::Constant => RgbaColor::new(224, 108, 117, 255),
-        HighlightKind::Comment => RgbaColor::new(127, 132, 142, 255),
-        HighlightKind::Keyword => RgbaColor::new(198, 120, 221, 255),
-        HighlightKind::Function => RgbaColor::new(97, 175, 239, 255),
-        HighlightKind::Type => RgbaColor::new(229, 192, 123, 255),
-        HighlightKind::Operator => RgbaColor::new(86, 182, 194, 255),
+        HighlightKind::Key => theme.keyword,
+        HighlightKind::String => theme.string,
+        HighlightKind::Number => theme.number,
+        HighlightKind::Constant => theme.constant,
+        HighlightKind::Comment => theme.comment,
+        HighlightKind::Keyword => theme.keyword,
+        HighlightKind::Function => theme.function,
+        HighlightKind::Type => theme.type_name,
+        HighlightKind::Operator => theme.operator,
     }
+}
+
+fn collect_fold_ranges(node: tree_sitter::Node<'_>, ranges: &mut Vec<(usize, usize)>) {
+    let start_row = node.start_position().row;
+    let end_row = node.end_position().row;
+    if end_row > start_row && node.is_named() && node.parent().is_some() {
+        ranges.push((start_row, end_row));
+    }
+    for idx in 0..node.child_count() {
+        if let Some(child) = node.child(idx) {
+            collect_fold_ranges(child, ranges);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuiteCommandItem {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub shortcut: &'static str,
+}
+
+const DEFAULT_COMMANDS: &[SuiteCommandItem] = &[
+    SuiteCommandItem { id: "editor.undo", title: "Editor: Undo", shortcut: "Ctrl+Z" },
+    SuiteCommandItem { id: "editor.redo", title: "Editor: Redo", shortcut: "Ctrl+Y" },
+    SuiteCommandItem { id: "editor.find", title: "Editor: Find in Buffer", shortcut: "Ctrl+F" },
+    SuiteCommandItem { id: "terminal.run_selection", title: "Terminal: Run Selected Text", shortcut: "Ctrl+Enter" },
+    SuiteCommandItem { id: "theme.one_dark", title: "Theme: One Dark", shortcut: "" },
+    SuiteCommandItem { id: "theme.nord", title: "Theme: Nord", shortcut: "" },
+];
+
+pub fn filter_command_palette(query: &str) -> Vec<&'static SuiteCommandItem> {
+    let q = query.trim().to_lowercase();
+    DEFAULT_COMMANDS
+        .iter()
+        .filter(|cmd| q.is_empty() || cmd.title.to_lowercase().contains(&q))
+        .collect()
 }
 
 fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan>) {
@@ -1257,8 +1476,9 @@ fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan
 #[cfg(test)]
 mod tests {
     use super::{
-        BufferError, DocumentError, EditorDocument, HighlightKind, LanguageRegistry, LanguageSpec,
-        NativeHandle, SyntaxError, SyntaxHighlighter, TextBuffer,
+        filter_command_palette, BufferError, DocumentError, EditorDocument, HighlightKind,
+        LanguageRegistry, LanguageSpec, NativeHandle, SuiteTheme, SyntaxError, SyntaxHighlighter,
+        TextBuffer,
     };
     use std::path::PathBuf;
 
@@ -1503,5 +1723,30 @@ mod tests {
         assert!(registry.contains("json"));
         assert!(registry.contains("plaintext"));
         assert!(!registry.contains("latex"));
+    }
+
+    #[test]
+    fn editor_document_supports_multicursor_find_replace_brackets_and_folds() {
+        let mut doc = EditorDocument::from_text("{\n  \"a\": 1,\n  \"b\": 1\n}").unwrap();
+        doc.set_theme(SuiteTheme::nord());
+        assert_eq!(doc.theme(), SuiteTheme::nord());
+
+        assert_eq!(doc.find_matching_bracket(), Some(doc.len_bytes() - 1));
+        assert!(!doc.fold_ranges().is_empty());
+
+        doc.set_cursor_utf16(1).unwrap();
+        assert_eq!(doc.auto_indent_for_newline(), "  ");
+        assert!(!doc.breadcrumbs_at_cursor().is_empty());
+
+        assert_eq!(doc.find_all("1", false).unwrap().len(), 2);
+        assert_eq!(doc.replace_all(r"\b1\b", "9", true).unwrap(), 2);
+        assert_eq!(doc.text(), "{\n  \"a\": 9,\n  \"b\": 9\n}");
+
+        doc.set_cursor_utf16(0).unwrap();
+        doc.add_cursor_utf16(2).unwrap();
+        assert_eq!(doc.cursor_count(), 2);
+        doc.insert_at_all_cursors("!").unwrap();
+        assert!(doc.text().starts_with("!{\n! "));
+        assert_eq!(filter_command_palette("theme").len(), 2);
     }
 }

@@ -56,6 +56,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun setTheme(themeName: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeSetTheme(handle, themeName)
+    }
+
+    @Synchronized
+    fun replaceAll(pattern: String, replacement: String, useRegex: Boolean = false): Int {
+        val handle = pointer
+        return if (handle == 0L) 0 else nativeReplaceAll(handle, pattern, replacement, useRegex)
+    }
+
+    @Synchronized
     fun setLanguage(languageName: String): Boolean {
         val handle = pointer
         return handle != 0L && nativeSetLanguage(handle, languageName)
@@ -184,6 +196,13 @@ class EditorNativeHandle private constructor() : NativeHandle {
     )
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
+    private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
+    private external fun nativeReplaceAll(
+        pointer: Long,
+        pattern: String,
+        replacement: String,
+        useRegex: Boolean,
+    ): Int
     private external fun nativeSetLanguage(pointer: Long, languageName: String): Boolean
     private external fun nativeLoadLanguagePackDir(pointer: Long, packDir: String): Boolean
     private external fun nativeLoadDynamicLanguage(

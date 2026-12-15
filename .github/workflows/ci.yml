@@ -29,7 +29,7 @@ jobs:
 
       - name: Architecture guard (Cargo boundary check)
         run: |
-          for manifest in rust-core/shared-abi/Cargo.toml rust-core/editor-core/Cargo.toml rust-core/terminal-core/Cargo.toml; do
+          for manifest in rust-core/shared-abi/Cargo.toml rust-core/editor-core/Cargo.toml rust-core/terminal-core/Cargo.toml rust-core/lsp-core/Cargo.toml rust-core/workspace-core/Cargo.toml; do
             if [ -f "$manifest" ] && grep -E '^[[:space:]]*(jni|ndk)[[:space:]]*=' "$manifest"; then
               echo "Architecture violation: $manifest must not depend on jni or ndk"
               exit 1

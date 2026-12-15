@@ -1,0 +1,9 @@
+[package]
+name = "workspace-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+shared-abi = { path = "../shared-abi" }
+ignore = "0.4"
+notify = "7.0"

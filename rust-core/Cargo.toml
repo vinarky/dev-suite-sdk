@@ -4,6 +4,8 @@ members = [
     "render-core",
     "editor-core",
     "terminal-core",
+    "lsp-core",
+    "workspace-core",
     "editor-jni",
     "suite-jni",
 ]
