@@ -135,6 +135,26 @@ class EditorView @JvmOverloads constructor(
 
     fun nativeHandle(): EditorNativeHandle = editor
 
+    fun setLanguage(languageName: String): Boolean {
+        clearComposingRange()
+        return editor.setLanguage(languageName)
+    }
+
+    fun loadLanguagePackDir(packDir: String): Boolean {
+        clearComposingRange()
+        return editor.loadLanguagePackDir(packDir)
+    }
+
+    fun loadDynamicLanguage(
+        name: String,
+        libraryPath: String,
+        symbolName: String = "",
+        highlightsScm: String,
+    ): Boolean {
+        clearComposingRange()
+        return editor.loadDynamicLanguage(name, libraryPath, symbolName, highlightsScm)
+    }
+
     fun setText(source: String): Boolean {
         clearComposingRange()
         return editor.setText(source)

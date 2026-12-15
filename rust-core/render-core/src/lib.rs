@@ -72,6 +72,7 @@ struct ShelfAtlas {
 }
 
 impl ShelfAtlas {
+    #[allow(dead_code)]
     fn new(width: u32, height: u32) -> Self {
         Self {
             width,
@@ -205,6 +206,7 @@ impl Drop for RenderEngine {
 }
 
 struct GpuSurfaceState {
+    #[allow(dead_code)]
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -216,6 +218,8 @@ struct GpuSurfaceState {
     atlas_texture: wgpu::Texture,
     atlas_bind_group: wgpu::BindGroup,
     atlas: ShelfAtlas,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
     window: Option<AndroidWindowPtr>,
 }
 
@@ -241,6 +245,7 @@ impl Drop for GpuSurfaceState {
 }
 
 fn create_font_system() -> FontSystem {
+    #[allow(unused_mut)]
     let mut font_system = FontSystem::new();
     #[cfg(target_os = "android")]
     {
@@ -366,6 +371,7 @@ fn init_android_gpu(
     None
 }
 
+#[allow(dead_code)]
 fn build_gpu_state(
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
@@ -564,6 +570,8 @@ fn build_gpu_state(
         atlas_texture,
         atlas_bind_group,
         atlas: ShelfAtlas::new(ATLAS_SIZE, ATLAS_SIZE),
+        vertices: Vec::with_capacity(2048),
+        indices: Vec::with_capacity(3072),
         window,
     })
 }
@@ -635,8 +643,10 @@ fn draw_frame(
         .queue
         .write_buffer(&state.screen_buffer, 0, bytemuck::bytes_of(&uniform));
 
-    let mut vertices = Vec::with_capacity(2048);
-    let mut indices = Vec::with_capacity(3072);
+    let mut vertices = std::mem::take(&mut state.vertices);
+    let mut indices = std::mem::take(&mut state.indices);
+    vertices.clear();
+    indices.clear();
 
     // Gutter background
     push_quad(
@@ -778,6 +788,8 @@ fn draw_frame(
 
     state.queue.submit(Some(encoder.finish()));
     output.present();
+    state.vertices = vertices;
+    state.indices = indices;
 }
 
 #[allow(clippy::too_many_arguments)]

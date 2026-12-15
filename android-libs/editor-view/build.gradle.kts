@@ -1,13 +1,12 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
+    id("maven-publish")
 }
 
 android {
     namespace = "dev.vinarky.devsuite.editor"
     compileSdk = 34
-
-    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
 
     defaultConfig {
         minSdk = 24
@@ -21,8 +20,27 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
+    }
 }
 
 dependencies {
     api(project(":suite-core"))
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            register<MavenPublication>("release") {
+                groupId = "dev.vinarky.devsuite"
+                artifactId = "editor-view"
+                version = "0.1.0"
+                from(components["release"])
+            }
+        }
+    }
 }

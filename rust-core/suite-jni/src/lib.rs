@@ -1,5 +1,6 @@
 use core::ffi::c_void;
-use editor_core::EditorDocument;
+use editor_core::{EditorDocument, LanguageSpec};
+use std::path::{Path, PathBuf};
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -223,6 +224,101 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
             guard.renderer.detach_surface_sync();
         }
     }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetLanguage(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    language_name: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(language_name) = java_string(&env, &language_name) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc.set_language(&language_name).is_ok();
+            if ok {
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeLoadLanguagePackDir(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    pack_dir: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(pack_dir) = java_string(&env, &pack_dir) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc.load_language_pack_dir(Path::new(&pack_dir)).is_ok();
+            if ok {
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeLoadDynamicLanguage(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    name: JString,
+    library_path: JString,
+    symbol_name: JString,
+    highlights_scm: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(name) = java_string(&env, &name) else {
+            return JNI_FALSE;
+        };
+        let Some(library_path) = java_string(&env, &library_path) else {
+            return JNI_FALSE;
+        };
+        let Some(symbol_name) = java_string(&env, &symbol_name) else {
+            return JNI_FALSE;
+        };
+        let Some(highlights_scm) = java_string(&env, &highlights_scm) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session
+                .doc
+                .load_dynamic_language(LanguageSpec {
+                    name,
+                    so_path: PathBuf::from(library_path),
+                    symbol_name,
+                    highlights_scm,
+                })
+                .is_ok();
+            if ok {
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[allow(non_snake_case)]

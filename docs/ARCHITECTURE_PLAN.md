@@ -150,9 +150,9 @@ Agar aturan di dokumen ini tidak sekadar menjadi teks tetapi **dipaksa oleh stru
 - [ ] Integrasikan `TerminalView` dan `EditorView` dalam satu layout di `sample-ide`.
 - **Definition of Done:** Shell interaktif berjalan di `sample-ide`, output berwarna ter-render via GPU Rust, dan klik error di terminal bisa langsung melompat ke baris terkait di editor.
 
-### Phase 7 — Multi-Bahasa, Optimasi, Pengujian End-to-End, & Rilis `.aar`
-**Tujuan:** Menyiapkan SDK agar siap pakai di produksi.
-- [ ] Abstraksikan bahasa di `editor-core` menggunakan *Tree-sitter highlight queries* (`.scm`) dan tambah grammar utama (JSON, Kotlin, Rust, Java, XML, Python).
+### Phase 7 — Multi-Bahasa Dinamis, Optimasi, Pengujian End-to-End, & Rilis `.aar`
+**Tujuan:** Menyiapkan SDK agar siap pakai di produksi dengan arsitektur *dynamic language packs* yang konsisten dan ringan.
+- [ ] Abstraksikan bahasa di `editor-core` melalui `LanguageRegistry` dengan pemuatan dinamis *Tree-sitter language packs* (`.so` via `libloading`/`dlopen` + `language.toml` + *Tree-sitter `.scm` highlight queries*) serta *viewport byte-range query culling*, sehingga bahasa apa pun (HTML, CSS, JS/TS, Rust, Python, Java, LaTeX, MATLAB/Octave, R, dll.) dapat dimuat secara *lazy* tanpa membengkakkan `libdevsuite.so`.
 - [ ] Optimalkan *frame pacing*, *glyph cache eviction*, dan konsumsi baterai/memori di Android.
 - [ ] Tambahkan unit test Kotlin/JVM dan *Android instrumentation test* di `sample-ide` untuk menguji `InputConnection`, JNI safety, dan terminal PTY.
 - [ ] Siapkan konfigurasi `maven-publish` dan build multi-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) untuk distribusi `.aar`.
