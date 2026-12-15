@@ -37,11 +37,7 @@ class MainActivity : Activity() {
         val editButton = Button(this).apply {
             text = "Sample Edit"
             setOnClickListener {
-                val target = "\"phase\": 4"
-                val index = editorView.text.indexOf(target)
-                if (index >= 0) {
-                    editorView.replaceText(index, index + target.length, "\"phase\": 5")
-                }
+                editorView.replaceText(2, 2, "\n  \"gpu\": \"rust\",")
             }
         }
 
