@@ -701,7 +701,7 @@ fn draw_frame(
                 text_origin_x
             } else {
                 cursor_x_offset
-                    .get(frame.cursor_byte_in_line.min(line.text.len()))
+                    .get(&frame.cursor_byte_in_line.min(line.text.len()))
                     .copied()
                     .unwrap_or(text_origin_x)
             };
