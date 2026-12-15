@@ -1,5 +1,5 @@
 use core::ffi::c_void;
-use editor_core::{EditorDocument, LanguageSpec};
+use editor_core::{EditorDocument, LanguageSpec, SuiteTheme};
 use std::path::{Path, PathBuf};
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
@@ -224,6 +224,65 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
             guard.renderer.detach_surface_sync();
         }
     }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetTheme(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    theme_name: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(theme_name) = java_string(&env, &theme_name) else {
+            return JNI_FALSE;
+        };
+        let theme = match theme_name.trim().to_lowercase().as_str() {
+            "nord" => SuiteTheme::nord(),
+            _ => SuiteTheme::one_dark(),
+        };
+        with_session(pointer, |session| {
+            session.doc.set_theme(theme);
+            session.render_now();
+            true
+        })
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceAll(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    pattern: JString,
+    replacement: JString,
+    use_regex: jboolean,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(pattern) = java_string(&env, &pattern) else {
+            return 0;
+        };
+        let Some(replacement) = java_string(&env, &replacement) else {
+            return 0;
+        };
+        with_session(pointer, |session| {
+            let count = session
+                .doc
+                .replace_all(&pattern, &replacement, use_regex == JNI_TRUE)
+                .unwrap_or(0);
+            if count > 0 {
+                session.clamp_scroll();
+                session.render_now();
+            }
+            jint::try_from(count).unwrap_or(0)
+        })
+        .unwrap_or(0)
+    }))
+    .unwrap_or(0)
 }
 
 #[allow(non_snake_case)]
@@ -723,6 +782,37 @@ fn with_terminal<R>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Some(operation(&mut guard))
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeSetTheme(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    theme_name: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(theme_name) = java_string(&env, &theme_name) else {
+            return JNI_FALSE;
+        };
+        let theme = match theme_name.trim().to_lowercase().as_str() {
+            "nord" => SuiteTheme::nord(),
+            _ => SuiteTheme::one_dark(),
+        };
+        with_terminal(pointer, |session| {
+            session
+                .pty
+                .emulator()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_theme(theme);
+            session.render_now();
+            true
+        })
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[allow(non_snake_case)]

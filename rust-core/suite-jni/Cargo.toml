@@ -9,9 +9,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 editor-core = { path = "../editor-core" }
+lsp-core = { path = "../lsp-core" }
 render-core = { path = "../render-core" }
 shared-abi = { path = "../shared-abi" }
 terminal-core = { path = "../terminal-core" }
+workspace-core = { path = "../workspace-core" }
 jni = "0.21.1"
 
 [target.'cfg(target_os = "android")'.dependencies]

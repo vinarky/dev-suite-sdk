@@ -135,6 +135,13 @@ class EditorView @JvmOverloads constructor(
 
     fun nativeHandle(): EditorNativeHandle = editor
 
+    fun setTheme(themeName: String): Boolean = editor.setTheme(themeName)
+
+    fun replaceAll(pattern: String, replacement: String, useRegex: Boolean = false): Int {
+        clearComposingRange()
+        return editor.replaceAll(pattern, replacement, useRegex)
+    }
+
     fun setLanguage(languageName: String): Boolean {
         clearComposingRange()
         return editor.setLanguage(languageName)

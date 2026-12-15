@@ -104,6 +104,7 @@ pub struct RenderFrame {
 
 impl Default for RenderFrame {
     fn default() -> Self {
+        let theme = SuiteTheme::one_dark();
         Self {
             lines: Vec::new(),
             total_lines: 1,
@@ -116,12 +117,70 @@ impl Default for RenderFrame {
             line_height: 44.0,
             font_size: 32.0,
             gutter_width: 96.0,
+            background: theme.background,
+            gutter_background: theme.gutter_background,
+            gutter_text: theme.gutter_text,
+            default_text: theme.foreground,
+            cursor_color: theme.cursor,
+            selection_color: theme.selection,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuiteTheme {
+    pub background: RgbaColor,
+    pub gutter_background: RgbaColor,
+    pub gutter_text: RgbaColor,
+    pub foreground: RgbaColor,
+    pub cursor: RgbaColor,
+    pub selection: RgbaColor,
+    pub keyword: RgbaColor,
+    pub string: RgbaColor,
+    pub number: RgbaColor,
+    pub constant: RgbaColor,
+    pub comment: RgbaColor,
+    pub function: RgbaColor,
+    pub type_name: RgbaColor,
+    pub operator: RgbaColor,
+}
+
+impl SuiteTheme {
+    pub const fn one_dark() -> Self {
+        Self {
             background: RgbaColor::new(30, 34, 42, 255),
             gutter_background: RgbaColor::new(24, 28, 35, 255),
             gutter_text: RgbaColor::new(110, 118, 134, 255),
-            default_text: RgbaColor::new(220, 223, 228, 255),
-            cursor_color: RgbaColor::new(97, 175, 239, 255),
-            selection_color: RgbaColor::new(62, 68, 81, 180),
+            foreground: RgbaColor::new(220, 223, 228, 255),
+            cursor: RgbaColor::new(97, 175, 239, 255),
+            selection: RgbaColor::new(62, 68, 81, 180),
+            keyword: RgbaColor::new(198, 120, 221, 255),
+            string: RgbaColor::new(152, 195, 121, 255),
+            number: RgbaColor::new(209, 154, 102, 255),
+            constant: RgbaColor::new(224, 108, 117, 255),
+            comment: RgbaColor::new(127, 132, 142, 255),
+            function: RgbaColor::new(97, 175, 239, 255),
+            type_name: RgbaColor::new(229, 192, 123, 255),
+            operator: RgbaColor::new(86, 182, 194, 255),
+        }
+    }
+
+    pub const fn nord() -> Self {
+        Self {
+            background: RgbaColor::new(46, 52, 64, 255),
+            gutter_background: RgbaColor::new(41, 46, 57, 255),
+            gutter_text: RgbaColor::new(97, 110, 136, 255),
+            foreground: RgbaColor::new(216, 222, 233, 255),
+            cursor: RgbaColor::new(136, 192, 208, 255),
+            selection: RgbaColor::new(67, 76, 94, 190),
+            keyword: RgbaColor::new(129, 161, 193, 255),
+            string: RgbaColor::new(163, 190, 140, 255),
+            number: RgbaColor::new(180, 142, 173, 255),
+            constant: RgbaColor::new(191, 97, 106, 255),
+            comment: RgbaColor::new(97, 110, 136, 255),
+            function: RgbaColor::new(136, 192, 208, 255),
+            type_name: RgbaColor::new(235, 203, 139, 255),
+            operator: RgbaColor::new(143, 188, 187, 255),
         }
     }
 }
