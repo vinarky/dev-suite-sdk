@@ -228,6 +228,7 @@ impl TerminalEmulator {
             default_text: self.theme.foreground,
             cursor_color: self.theme.cursor,
             selection_color: self.theme.selection,
+            active_line_color: self.theme.background,
         }
     }
 
@@ -655,6 +656,15 @@ impl PtySession {
                     libc::close(slave_fd);
                 }
 
+                if let (Ok(k_term), Ok(v_term), Ok(k_color), Ok(v_color)) = (
+                    CString::new("TERM"),
+                    CString::new("xterm-256color"),
+                    CString::new("COLORTERM"),
+                    CString::new("truecolor"),
+                ) {
+                    libc::setenv(k_term.as_ptr(), v_term.as_ptr(), 1);
+                    libc::setenv(k_color.as_ptr(), v_color.as_ptr(), 1);
+                }
                 let shell_path = if std::path::Path::new("/system/bin/sh").exists() {
                     "/system/bin/sh"
                 } else {

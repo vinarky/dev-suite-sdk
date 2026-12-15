@@ -1,13 +1,20 @@
 package dev.vinarky.devsuite.editor
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Rect
 import android.text.InputType
 import android.util.AttributeSet
+import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
@@ -28,6 +35,10 @@ class EditorView @JvmOverloads constructor(
     private var lastFlingY = 0
     private var composingStartUtf16 = -1
     private var composingEndUtf16 = -1
+    private var isSelectingByDrag = false
+    private var selectionActionMode: ActionMode? = null
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
 
     private val gestureDetector = GestureDetector(
         context,
@@ -39,12 +50,34 @@ class EditorView @JvmOverloads constructor(
                 return true
             }
 
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 clearComposingRange()
+                dismissActionMode()
                 editor.tapAt(e.x, e.y)
                 requestFocus()
                 showSoftInput()
                 return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                clearComposingRange()
+                lastTouchX = e.x
+                lastTouchY = e.y
+                editor.selectWordAt(e.x, e.y)
+                requestFocus()
+                showSoftInput()
+                showSelectionActionMode()
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                clearComposingRange()
+                lastTouchX = e.x
+                lastTouchY = e.y
+                isSelectingByDrag = true
+                editor.selectWordAt(e.x, e.y)
+                requestFocus()
+                showSelectionActionMode()
             }
 
             override fun onScroll(
@@ -114,6 +147,7 @@ class EditorView @JvmOverloads constructor(
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        dismissActionMode()
         removeCallbacks(flingRunnable)
         scroller.abortAnimation()
         editor.detachSurface()
@@ -130,12 +164,141 @@ class EditorView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isSelectingByDrag) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    editor.extendSelectionAt(event.x, event.y)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isSelectingByDrag = false
+                    showSelectionActionMode()
+                    return true
+                }
+            }
+        }
         return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleEditorKeyEvent(event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun handleEditorKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        val shift = event.isShiftPressed
+        val ctrl = event.isCtrlPressed
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                clearComposingRange()
+                editor.moveCursor(0, shift)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                clearComposingRange()
+                editor.moveCursor(1, shift)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                clearComposingRange()
+                editor.moveCursor(2, shift)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                clearComposingRange()
+                editor.moveCursor(3, shift)
+                return true
+            }
+            KeyEvent.KEYCODE_MOVE_HOME -> {
+                clearComposingRange()
+                editor.moveCursor(4, shift)
+                return true
+            }
+            KeyEvent.KEYCODE_MOVE_END -> {
+                clearComposingRange()
+                editor.moveCursor(5, shift)
+                return true
+            }
+            KeyEvent.KEYCODE_A -> if (ctrl) {
+                selectAll()
+                return true
+            }
+            KeyEvent.KEYCODE_C -> if (ctrl) return copySelection()
+            KeyEvent.KEYCODE_X -> if (ctrl) return cutSelection()
+            KeyEvent.KEYCODE_V -> if (ctrl) return pasteFromClipboard()
+            KeyEvent.KEYCODE_Z -> if (ctrl) return undo()
+            KeyEvent.KEYCODE_Y -> if (ctrl) return redo()
+            KeyEvent.KEYCODE_DEL -> {
+                clearComposingRange()
+                dismissActionMode()
+                return editor.deleteSurroundingUtf16(1, 0)
+            }
+            KeyEvent.KEYCODE_ENTER -> {
+                clearComposingRange()
+                dismissActionMode()
+                return editor.commitText("\n")
+            }
+            KeyEvent.KEYCODE_TAB -> {
+                clearComposingRange()
+                dismissActionMode()
+                return editor.commitText("  ")
+            }
+        }
+        if (!ctrl) {
+            val unicode = event.unicodeChar
+            if (unicode > 0) {
+                clearComposingRange()
+                dismissActionMode()
+                return editor.commitText(String(Character.toChars(unicode)))
+            }
+        }
+        return false
     }
 
     fun nativeHandle(): EditorNativeHandle = editor
 
     fun setTheme(themeName: String): Boolean = editor.setTheme(themeName)
+
+    fun setThemeJson(json: String): Boolean = editor.setThemeJson(json)
+
+    fun selectAll() {
+        clearComposingRange()
+        editor.selectAll()
+        showSelectionActionMode()
+    }
+
+    fun copySelection(): Boolean {
+        val selected = editor.getSelectedText()
+        if (selected.isEmpty()) return false
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        clipboard.setPrimaryClip(ClipData.newPlainText("devsuite-editor", selected))
+        return true
+    }
+
+    fun cutSelection(): Boolean {
+        if (!copySelection()) return false
+        clearComposingRange()
+        dismissActionMode()
+        return editor.commitText("")
+    }
+
+    fun pasteFromClipboard(): Boolean {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return false
+        val text = clipboard.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            ?: return false
+        clearComposingRange()
+        dismissActionMode()
+        return editor.commitText(text)
+    }
 
     fun replaceAll(pattern: String, replacement: String, useRegex: Boolean = false): Int {
         clearComposingRange()
@@ -183,8 +346,64 @@ class EditorView @JvmOverloads constructor(
     }
 
     override fun close() {
+        dismissActionMode()
         removeCallbacks(flingRunnable)
         editor.close()
+    }
+
+    private fun dismissActionMode() {
+        selectionActionMode?.finish()
+        selectionActionMode = null
+    }
+
+    private fun showSelectionActionMode() {
+        if (editor.getSelectedText().isEmpty()) return
+        dismissActionMode()
+        selectionActionMode = startActionMode(
+            object : ActionMode.Callback2() {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    menu.add(0, android.R.id.copy, 0, android.R.string.copy)
+                    menu.add(0, android.R.id.cut, 1, android.R.string.cut)
+                    menu.add(0, android.R.id.paste, 2, android.R.string.paste)
+                    menu.add(0, android.R.id.selectAll, 3, android.R.string.selectAll)
+                    return true
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    val handled = when (item.itemId) {
+                        android.R.id.copy -> {
+                            copySelection()
+                            mode.finish()
+                            true
+                        }
+                        android.R.id.cut -> cutSelection()
+                        android.R.id.paste -> pasteFromClipboard()
+                        android.R.id.selectAll -> {
+                            editor.selectAll()
+                            mode.invalidate()
+                            true
+                        }
+                        else -> false
+                    }
+                    return handled
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode) {
+                    if (selectionActionMode === mode) {
+                        selectionActionMode = null
+                    }
+                }
+
+                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                    val x = lastTouchX.toInt().coerceIn(0, width.coerceAtLeast(1))
+                    val y = lastTouchY.toInt().coerceIn(0, height.coerceAtLeast(1))
+                    outRect.set(x, (y - 48).coerceAtLeast(0), x + 1, y + 48)
+                }
+            },
+            ActionMode.TYPE_FLOATING,
+        )
     }
 
     private fun clearComposingRange() {
@@ -200,10 +419,16 @@ class EditorView @JvmOverloads constructor(
     private inner class NativeInputConnection : BaseInputConnection(this, true) {
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val committed = text?.toString().orEmpty()
-            val start = if (composingStartUtf16 >= 0) composingStartUtf16 else editor.getCursorUtf16()
-            val end = if (composingEndUtf16 >= start) composingEndUtf16 else start
-            clearComposingRange()
-            return editor.replaceUtf16(start, end, committed)
+            dismissActionMode()
+            return if (composingStartUtf16 >= 0 && composingEndUtf16 >= composingStartUtf16) {
+                val start = composingStartUtf16
+                val end = composingEndUtf16
+                clearComposingRange()
+                editor.replaceUtf16(start, end, committed)
+            } else {
+                clearComposingRange()
+                editor.commitText(committed)
+            }
         }
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
@@ -259,18 +484,7 @@ class EditorView @JvmOverloads constructor(
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DEL -> return deleteSurroundingText(1, 0)
-                    KeyEvent.KEYCODE_ENTER -> return commitText("\n", 1)
-                    else -> {
-                        val unicode = event.unicodeChar
-                        if (unicode > 0) {
-                            return commitText(String(Character.toChars(unicode)), 1)
-                        }
-                    }
-                }
-            }
+            if (handleEditorKeyEvent(event)) return true
             return super.sendKeyEvent(event)
         }
     }

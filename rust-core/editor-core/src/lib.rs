@@ -758,6 +758,32 @@ impl EditorDocument {
         Ok(())
     }
 
+    pub fn insert_or_replace_selection(&mut self, text: &str) -> Result<(), DocumentError> {
+        if let Some((start, end)) = self.selection_bytes() {
+            self.replace_bytes(start, end, text)
+        } else {
+            self.replace_bytes(self.cursor_byte, self.cursor_byte, text)
+        }
+    }
+
+    pub fn max_line_chars(&self) -> usize {
+        self.buffer
+            .rope
+            .lines()
+            .map(|line| {
+                let mut len = line.len_chars();
+                if len > 0 && line.char(len - 1) == '\n' {
+                    len -= 1;
+                    if len > 0 && line.char(len - 1) == '\r' {
+                        len -= 1;
+                    }
+                }
+                len
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn replace_utf16(
         &mut self,
         start_utf16: usize,
@@ -932,6 +958,130 @@ impl EditorDocument {
         Ok(true)
     }
 
+    pub fn move_cursor_horizontal(&mut self, delta_chars: isize, extend_selection: bool) {
+        if extend_selection && self.selection_anchor_byte.is_none() {
+            self.selection_anchor_byte = Some(self.cursor_byte);
+        } else if !extend_selection {
+            if let Some((start, end)) = self.selection_bytes() {
+                self.cursor_byte = if delta_chars < 0 { start } else { end };
+                self.selection_anchor_byte = None;
+                return;
+            }
+            self.selection_anchor_byte = None;
+        }
+        let cur_char = self.buffer.rope.byte_to_char(self.cursor_byte);
+        let max_char = self.buffer.len_chars() as isize;
+        let next_char = (cur_char as isize + delta_chars).clamp(0, max_char) as usize;
+        self.cursor_byte = self.buffer.rope.char_to_byte(next_char);
+        if self.selection_anchor_byte == Some(self.cursor_byte) {
+            self.selection_anchor_byte = None;
+        }
+    }
+
+    pub fn move_cursor_vertical(&mut self, delta_lines: isize, extend_selection: bool) {
+        if extend_selection && self.selection_anchor_byte.is_none() {
+            self.selection_anchor_byte = Some(self.cursor_byte);
+        } else if !extend_selection {
+            self.selection_anchor_byte = None;
+        }
+        let cur_line = self.buffer.rope.byte_to_line(self.cursor_byte);
+        let cur_line_start = self.buffer.rope.line_to_char(cur_line);
+        let cur_char = self.buffer.rope.byte_to_char(self.cursor_byte);
+        let col_chars = cur_char.saturating_sub(cur_line_start);
+
+        let max_line = self.buffer.rope.len_lines().saturating_sub(1) as isize;
+        let target_line = (cur_line as isize + delta_lines).clamp(0, max_line) as usize;
+        let line_slice = self.buffer.rope.line(target_line);
+        let mut content_chars = line_slice.len_chars();
+        if content_chars > 0 && line_slice.char(content_chars - 1) == '\n' {
+            content_chars -= 1;
+            if content_chars > 0 && line_slice.char(content_chars - 1) == '\r' {
+                content_chars -= 1;
+            }
+        }
+        let target_char = self.buffer.rope.line_to_char(target_line) + col_chars.min(content_chars);
+        self.cursor_byte = self.buffer.rope.char_to_byte(target_char);
+        if self.selection_anchor_byte == Some(self.cursor_byte) {
+            self.selection_anchor_byte = None;
+        }
+    }
+
+    pub fn move_cursor_line_boundary(&mut self, to_end: bool, extend_selection: bool) {
+        if extend_selection && self.selection_anchor_byte.is_none() {
+            self.selection_anchor_byte = Some(self.cursor_byte);
+        } else if !extend_selection {
+            self.selection_anchor_byte = None;
+        }
+        let cur_line = self.buffer.rope.byte_to_line(self.cursor_byte);
+        let line_start_char = self.buffer.rope.line_to_char(cur_line);
+        let target_char = if to_end {
+            let line_slice = self.buffer.rope.line(cur_line);
+            let mut content_chars = line_slice.len_chars();
+            if content_chars > 0 && line_slice.char(content_chars - 1) == '\n' {
+                content_chars -= 1;
+                if content_chars > 0 && line_slice.char(content_chars - 1) == '\r' {
+                    content_chars -= 1;
+                }
+            }
+            line_start_char + content_chars
+        } else {
+            line_start_char
+        };
+        self.cursor_byte = self.buffer.rope.char_to_byte(target_char);
+        if self.selection_anchor_byte == Some(self.cursor_byte) {
+            self.selection_anchor_byte = None;
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        let len = self.len_bytes();
+        if len == 0 {
+            self.selection_anchor_byte = None;
+            self.cursor_byte = 0;
+        } else {
+            self.selection_anchor_byte = Some(0);
+            self.cursor_byte = len;
+        }
+    }
+
+    pub fn select_word_at_line_byte_col(&mut self, line: usize, byte_col: usize) {
+        let _ = self.move_cursor_to_line_byte_col(line, byte_col);
+        let cur_char = self.buffer.rope.byte_to_char(self.cursor_byte);
+        let total = self.buffer.len_chars();
+        if total == 0 {
+            return;
+        }
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut start = cur_char.min(total.saturating_sub(1));
+        if !is_word(self.buffer.rope.char(start)) && start > 0 && is_word(self.buffer.rope.char(start - 1)) {
+            start -= 1;
+        }
+        if !is_word(self.buffer.rope.char(start)) {
+            let end = (start + 1).min(total);
+            self.selection_anchor_byte = Some(self.buffer.rope.char_to_byte(start));
+            self.cursor_byte = self.buffer.rope.char_to_byte(end);
+            return;
+        }
+        while start > 0 && is_word(self.buffer.rope.char(start - 1)) {
+            start -= 1;
+        }
+        let mut end = start;
+        while end < total && is_word(self.buffer.rope.char(end)) {
+            end += 1;
+        }
+        self.selection_anchor_byte = Some(self.buffer.rope.char_to_byte(start));
+        self.cursor_byte = self.buffer.rope.char_to_byte(end);
+    }
+
+    pub fn extend_selection_to_line_byte_col(&mut self, line: usize, byte_col: usize) {
+        if self.selection_anchor_byte.is_none() {
+            self.selection_anchor_byte = Some(self.cursor_byte);
+        }
+        let anchor = self.selection_anchor_byte;
+        let _ = self.move_cursor_to_line_byte_col(line, byte_col);
+        self.selection_anchor_byte = anchor.filter(|&a| a != self.cursor_byte);
+    }
+
     pub fn move_cursor_to_line_byte_col(
         &mut self,
         line: usize,
@@ -1057,6 +1207,7 @@ impl EditorDocument {
             default_text: self.theme.foreground,
             cursor_color: self.theme.cursor,
             selection_color: self.theme.selection,
+            active_line_color: self.theme.active_line_bg,
         }
     }
 
@@ -1477,8 +1628,8 @@ fn collect_highlights(node: tree_sitter::Node<'_>, spans: &mut Vec<HighlightSpan
 mod tests {
     use super::{
         filter_command_palette, BufferError, DocumentError, EditorDocument, HighlightKind,
-        LanguageRegistry, LanguageSpec, NativeHandle, SuiteTheme, SyntaxError, SyntaxHighlighter,
-        TextBuffer,
+        LanguageRegistry, LanguageSpec, NativeHandle, RgbaColor, SuiteTheme, SyntaxError,
+        SyntaxHighlighter, TextBuffer,
     };
     use std::path::PathBuf;
 
@@ -1748,5 +1899,31 @@ mod tests {
         doc.insert_at_all_cursors("!").unwrap();
         assert!(doc.text().starts_with("!{\n! "));
         assert_eq!(filter_command_palette("theme").len(), 2);
+    }
+
+    #[test]
+    fn editor_document_moves_cursor_with_arrows_and_selects_text() {
+        let mut doc = EditorDocument::from_text("hello\nworld").unwrap();
+        doc.move_cursor_horizontal(2, true);
+        assert_eq!(doc.selected_text(), "he");
+
+        doc.move_cursor_vertical(1, true);
+        assert_eq!(doc.selected_text(), "hello\nwo");
+
+        doc.move_cursor_horizontal(1, false);
+        assert!(doc.selection_bytes().is_none());
+
+        doc.select_all();
+        assert_eq!(doc.selected_text(), "hello\nworld");
+
+        doc.select_word_at_line_byte_col(1, 2);
+        assert_eq!(doc.selected_text(), "world");
+
+        doc.insert_or_replace_selection("rust").unwrap();
+        assert_eq!(doc.text(), "hello\nrust");
+        assert_eq!(doc.max_line_chars(), 5);
+
+        let custom = SuiteTheme::from_json_str("{\n  \"background\": \"#112233\"\n}").unwrap();
+        assert_eq!(custom.background, RgbaColor::new(0x11, 0x22, 0x33, 255));
     }
 }

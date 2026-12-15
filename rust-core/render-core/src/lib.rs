@@ -6,9 +6,10 @@ use shared_abi::{RenderFrame, RgbaColor};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
 const ATLAS_SIZE: u32 = 1024;
@@ -220,6 +221,8 @@ struct GpuSurfaceState {
     atlas: ShelfAtlas,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    fg_vertices: Vec<Vertex>,
+    fg_indices: Vec<u32>,
     window: Option<AndroidWindowPtr>,
 }
 
@@ -264,15 +267,26 @@ fn create_font_system() -> FontSystem {
 }
 
 fn render_loop(receiver: Receiver<RenderCommand>) {
+    const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+
     let mut font_system = create_font_system();
     let mut swash_cache = SwashCache::new();
     let mut gpu: Option<GpuSurfaceState> = None;
     let mut latest_frame: Option<RenderFrame> = None;
+    let mut cursor_visible = true;
+    let mut last_blink = Instant::now();
 
-    while let Ok(cmd) = receiver.recv() {
-        let mut pending = vec![cmd];
-        while let Ok(next) = receiver.try_recv() {
-            pending.push(next);
+    loop {
+        let mut pending = Vec::new();
+        match receiver.recv_timeout(BLINK_INTERVAL) {
+            Ok(cmd) => {
+                pending.push(cmd);
+                while let Ok(next) = receiver.try_recv() {
+                    pending.push(next);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
 
         let mut should_draw = false;
@@ -285,6 +299,8 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
                 } => {
                     drop(gpu.take());
                     gpu = init_android_gpu(window, width.max(1), height.max(1));
+                    cursor_visible = true;
+                    last_blink = Instant::now();
                     should_draw = true;
                 }
                 RenderCommand::Resize { width, height } => {
@@ -301,6 +317,8 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
                 }
                 RenderCommand::Render(frame) => {
                     latest_frame = Some(frame);
+                    cursor_visible = true;
+                    last_blink = Instant::now();
                     should_draw = true;
                 }
                 RenderCommand::DetachSurface(signal) => {
@@ -315,9 +333,24 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
             }
         }
 
+        if !should_draw
+            && last_blink.elapsed() >= BLINK_INTERVAL
+            && latest_frame.as_ref().is_some_and(|f| f.cursor_line.is_some())
+        {
+            cursor_visible = !cursor_visible;
+            last_blink = Instant::now();
+            should_draw = true;
+        }
+
         if should_draw {
             if let (Some(state), Some(frame)) = (gpu.as_mut(), latest_frame.as_ref()) {
-                draw_frame(state, &mut font_system, &mut swash_cache, frame);
+                draw_frame(
+                    state,
+                    &mut font_system,
+                    &mut swash_cache,
+                    frame,
+                    cursor_visible,
+                );
             }
         }
     }
@@ -572,6 +605,8 @@ fn build_gpu_state(
         atlas: ShelfAtlas::new(ATLAS_SIZE, ATLAS_SIZE),
         vertices: Vec::with_capacity(2048),
         indices: Vec::with_capacity(3072),
+        fg_vertices: Vec::with_capacity(2048),
+        fg_indices: Vec::with_capacity(3072),
         window,
     })
 }
@@ -623,6 +658,7 @@ fn draw_frame(
     font_system: &mut FontSystem,
     swash_cache: &mut SwashCache,
     frame: &RenderFrame,
+    cursor_visible: bool,
 ) {
     let output = match state.surface.get_current_texture() {
         Ok(tex) => tex,
@@ -645,26 +681,39 @@ fn draw_frame(
 
     let mut vertices = std::mem::take(&mut state.vertices);
     let mut indices = std::mem::take(&mut state.indices);
+    let mut fg_vertices = std::mem::take(&mut state.fg_vertices);
+    let mut fg_indices = std::mem::take(&mut state.fg_indices);
     vertices.clear();
     indices.clear();
+    fg_vertices.clear();
+    fg_indices.clear();
 
-    // Gutter background
-    push_quad(
-        &mut vertices,
-        &mut indices,
-        0.0,
-        0.0,
-        frame.gutter_width,
-        screen_h,
-        [0.0, 0.0],
-        [0.0, 0.0],
-        frame.gutter_background.to_normalized_f32(),
-        MODE_SOLID,
-    );
+    let mut gutter_fg_vertices = Vec::new();
+    let mut gutter_fg_indices = Vec::new();
+
+    let has_gutter = frame.gutter_width > 0.0;
+    if has_gutter {
+        push_quad(
+            &mut vertices,
+            &mut indices,
+            0.0,
+            0.0,
+            frame.gutter_width,
+            screen_h,
+            [0.0, 0.0],
+            [0.0, 0.0],
+            frame.gutter_background.to_normalized_f32(),
+            MODE_SOLID,
+        );
+    }
 
     let metrics = Metrics::new(frame.font_size, frame.line_height);
     let attrs = Attrs::new().family(Family::Monospace);
-    let text_origin_x = frame.gutter_width + (frame.font_size * 0.5) - frame.scroll_x;
+    let text_origin_x = if has_gutter {
+        frame.gutter_width + (frame.font_size * 0.5)
+    } else {
+        frame.font_size * 0.4
+    } - frame.scroll_x;
 
     for line in &frame.lines {
         let line_idx = line.line_number.saturating_sub(1);
@@ -673,30 +722,58 @@ fn draw_frame(
             continue;
         }
 
-        // Line number in gutter
-        let num_str = line.line_number.to_string();
-        draw_text_run(
-            state,
-            font_system,
-            swash_cache,
-            &mut vertices,
-            &mut indices,
-            &num_str,
-            metrics,
-            attrs,
-            &[],
-            frame.gutter_text,
-            frame.font_size * 0.4,
-            y_top,
-        );
+        if has_gutter {
+            let num_str = line.line_number.to_string();
+            draw_text_run(
+                state,
+                font_system,
+                swash_cache,
+                &mut gutter_fg_vertices,
+                &mut gutter_fg_indices,
+                &num_str,
+                metrics,
+                attrs,
+                &[],
+                frame.gutter_text,
+                frame.font_size * 0.4,
+                y_top,
+            );
+        }
+    }
 
-        // Code line
-        let cursor_x_offset = draw_text_run(
+    let gutter_fg_base = vertices.len() as u32;
+    vertices.extend_from_slice(&gutter_fg_vertices);
+    indices.extend(gutter_fg_indices.iter().map(|i| i + gutter_fg_base));
+    let gutter_index_end = indices.len() as u32;
+
+    for line in &frame.lines {
+        let line_idx = line.line_number.saturating_sub(1);
+        let y_top = (line_idx as f32) * frame.line_height - frame.scroll_y;
+        if y_top + frame.line_height < 0.0 || y_top > screen_h {
+            continue;
+        }
+
+        if has_gutter && frame.cursor_line == Some(line_idx) {
+            push_quad(
+                &mut vertices,
+                &mut indices,
+                frame.gutter_width,
+                y_top,
+                (screen_w - frame.gutter_width).max(0.0),
+                frame.line_height,
+                [0.0, 0.0],
+                [0.0, 0.0],
+                frame.active_line_color.to_normalized_f32(),
+                MODE_SOLID,
+            );
+        }
+
+        let byte_x_map = draw_text_run(
             state,
             font_system,
             swash_cache,
-            &mut vertices,
-            &mut indices,
+            &mut fg_vertices,
+            &mut fg_indices,
             &line.text,
             metrics,
             attrs,
@@ -706,14 +783,59 @@ fn draw_frame(
             y_top,
         );
 
-        if frame.cursor_line == Some(line_idx) {
+        let line_end_x = byte_x_map
+            .get(&line.text.len())
+            .copied()
+            .unwrap_or(text_origin_x);
+
+        if let Some((sel_start_line, sel_start_col, sel_end_line, sel_end_col)) = frame.selection {
+            if line_idx >= sel_start_line && line_idx <= sel_end_line {
+                let x_start = if line_idx == sel_start_line {
+                    byte_x_map
+                        .get(&sel_start_col.min(line.text.len()))
+                        .copied()
+                        .unwrap_or(line_end_x)
+                } else {
+                    text_origin_x
+                };
+                let x_end = if line_idx == sel_end_line {
+                    byte_x_map
+                        .get(&sel_end_col.min(line.text.len()))
+                        .copied()
+                        .unwrap_or(line_end_x)
+                } else {
+                    (line_end_x + frame.font_size * 0.5).max(text_origin_x + frame.font_size * 0.5)
+                };
+                let width = (x_end - x_start).max(if line_idx < sel_end_line {
+                    frame.font_size * 0.4
+                } else {
+                    0.0
+                });
+                if width > 0.0 {
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        x_start,
+                        y_top,
+                        width,
+                        frame.line_height,
+                        [0.0, 0.0],
+                        [0.0, 0.0],
+                        frame.selection_color.to_normalized_f32(),
+                        MODE_SOLID,
+                    );
+                }
+            }
+        }
+
+        if cursor_visible && frame.cursor_line == Some(line_idx) {
             let caret_x = if frame.cursor_byte_in_line == 0 {
                 text_origin_x
             } else {
-                cursor_x_offset
+                byte_x_map
                     .get(&frame.cursor_byte_in_line.min(line.text.len()))
                     .copied()
-                    .unwrap_or(text_origin_x)
+                    .unwrap_or(line_end_x)
             };
             push_quad(
                 &mut vertices,
@@ -729,6 +851,10 @@ fn draw_frame(
             );
         }
     }
+
+    let fg_base = vertices.len() as u32;
+    vertices.extend_from_slice(&fg_vertices);
+    indices.extend(fg_indices.iter().map(|i| i + fg_base));
 
     let view = output
         .texture
@@ -782,7 +908,23 @@ fn draw_frame(
             pass.set_bind_group(1, &state.atlas_bind_group, &[]);
             pass.set_vertex_buffer(0, vbuf.slice(..));
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..indices.len() as u32, 0, 0..1);
+            if gutter_index_end > 0 {
+                pass.set_scissor_rect(0, 0, state.config.width, state.config.height);
+                pass.draw_indexed(0..gutter_index_end, 0, 0..1);
+            }
+            let total_indices = indices.len() as u32;
+            if total_indices > gutter_index_end {
+                let clip_x = if has_gutter {
+                    (frame.gutter_width.ceil() as u32).min(state.config.width)
+                } else {
+                    0
+                };
+                let clip_w = state.config.width.saturating_sub(clip_x);
+                if clip_w > 0 {
+                    pass.set_scissor_rect(clip_x, 0, clip_w, state.config.height);
+                    pass.draw_indexed(gutter_index_end..total_indices, 0, 0..1);
+                }
+            }
         }
     }
 
@@ -790,6 +932,8 @@ fn draw_frame(
     output.present();
     state.vertices = vertices;
     state.indices = indices;
+    state.fg_vertices = fg_vertices;
+    state.fg_indices = fg_indices;
 }
 
 #[allow(clippy::too_many_arguments)]

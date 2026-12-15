@@ -62,6 +62,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun setThemeJson(json: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeSetThemeJson(handle, json)
+    }
+
+    @Synchronized
+    fun commitText(text: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeCommitText(handle, text)
+    }
+
+    @Synchronized
     fun replaceAll(pattern: String, replacement: String, useRegex: Boolean = false): Int {
         val handle = pointer
         return if (handle == 0L) 0 else nativeReplaceAll(handle, pattern, replacement, useRegex)
@@ -177,6 +189,38 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun moveCursor(direction: Int, extendSelection: Boolean) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeMoveCursor(handle, direction, extendSelection)
+        }
+    }
+
+    @Synchronized
+    fun selectAll() {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSelectAll(handle)
+        }
+    }
+
+    @Synchronized
+    fun selectWordAt(x: Float, y: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSelectWordAt(handle, x, y)
+        }
+    }
+
+    @Synchronized
+    fun extendSelectionAt(x: Float, y: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeExtendSelectionAt(handle, x, y)
+        }
+    }
+
+    @Synchronized
     override fun close() {
         val handle = nativePointer.getAndSet(0L)
         if (handle != 0L) {
@@ -197,6 +241,8 @@ class EditorNativeHandle private constructor() : NativeHandle {
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
     private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
+    private external fun nativeSetThemeJson(pointer: Long, json: String): Boolean
+    private external fun nativeCommitText(pointer: Long, text: String): Boolean
     private external fun nativeReplaceAll(
         pointer: Long,
         pattern: String,
@@ -237,6 +283,10 @@ class EditorNativeHandle private constructor() : NativeHandle {
     private external fun nativeGetSelectedText(pointer: Long): String?
     private external fun nativeScrollBy(pointer: Long, dx: Float, dy: Float)
     private external fun nativeTapAt(pointer: Long, x: Float, y: Float)
+    private external fun nativeMoveCursor(pointer: Long, direction: Int, extendSelection: Boolean)
+    private external fun nativeSelectAll(pointer: Long)
+    private external fun nativeSelectWordAt(pointer: Long, x: Float, y: Float)
+    private external fun nativeExtendSelectionAt(pointer: Long, x: Float, y: Float)
 
     companion object {
         init {

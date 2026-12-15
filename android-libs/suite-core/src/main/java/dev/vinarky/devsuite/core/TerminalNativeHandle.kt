@@ -40,6 +40,12 @@ class TerminalNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun setThemeJson(json: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeSetThemeJson(handle, json)
+    }
+
+    @Synchronized
     fun writeBytes(data: ByteArray): Boolean {
         val handle = pointer
         return handle != 0L && nativeWriteBytes(handle, data)
@@ -94,6 +100,7 @@ class TerminalNativeHandle private constructor() : NativeHandle {
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
     private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
+    private external fun nativeSetThemeJson(pointer: Long, json: String): Boolean
     private external fun nativeWriteBytes(pointer: Long, data: ByteArray): Boolean
     private external fun nativeScrollBy(pointer: Long, dy: Float)
     private external fun nativeTapAt(pointer: Long, x: Float, y: Float): Boolean

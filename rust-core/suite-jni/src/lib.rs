@@ -55,9 +55,14 @@ impl EditorSession {
     fn clamp_scroll(&mut self) {
         let font_size = 14.0 * self.density.max(1.0);
         let line_height = font_size * 1.45;
-        let max_scroll_y =
-            ((self.doc.line_count() as f32) * line_height - self.viewport_height).max(0.0);
-        self.scroll_x = self.scroll_x.max(0.0);
+        let total_lines = self.doc.line_count().max(1);
+        let digits = total_lines.to_string().len().max(2) as f32;
+        let gutter_width = (digits + 2.0) * (font_size * 0.62);
+        let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(0.0);
+        let max_line_w = (self.doc.max_line_chars() as f32) * (font_size * 0.62);
+        let max_scroll_x = (max_line_w - text_viewport_w).max(0.0);
+        let max_scroll_y = ((total_lines as f32) * line_height - self.viewport_height).max(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
     }
 }
@@ -247,6 +252,57 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
             session.render_now();
             true
         })
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetThemeJson(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    json: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(json) = java_string(&env, &json) else {
+            return JNI_FALSE;
+        };
+        let Some(theme) = SuiteTheme::from_json_str(&json) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            session.doc.set_theme(theme);
+            session.render_now();
+            true
+        })
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeCommitText(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    text: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(text) = java_string(&env, &text) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc.insert_or_replace_selection(&text).is_ok();
+            if ok {
+                session.clamp_scroll();
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
         .map_or(JNI_FALSE, |_| JNI_TRUE)
     }))
     .unwrap_or(JNI_FALSE)
@@ -632,6 +688,21 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
     }));
 }
 
+fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (usize, usize) {
+    let font_size = 14.0 * session.density.max(1.0);
+    let line_height = font_size * 1.45;
+    let char_advance = font_size * 0.6;
+    let total_lines = session.doc.line_count().max(1);
+    let digits = total_lines.to_string().len().max(2) as f32;
+    let gutter_width = (digits + 2.0) * (font_size * 0.62);
+    let text_origin_x = gutter_width + (font_size * 0.5);
+
+    let target_line = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
+    let approx_col = (((x + session.scroll_x - text_origin_x).max(0.0)) / char_advance)
+        .round() as usize;
+    (target_line, approx_col)
+}
+
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeTapAt(
@@ -643,20 +714,87 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeT
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
-            let font_size = 14.0 * session.density.max(1.0);
-            let line_height = font_size * 1.45;
-            let char_advance = font_size * 0.6;
-            let total_lines = session.doc.line_count().max(1);
-            let digits = total_lines.to_string().len().max(2) as f32;
-            let gutter_width = (digits + 2.0) * (font_size * 0.62);
-            let text_origin_x = gutter_width + (font_size * 0.5);
-
-            let target_line = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
-            let approx_col = (((x + session.scroll_x - text_origin_x).max(0.0)) / char_advance)
-                .round() as usize;
+            let (target_line, approx_col) = screen_coords_to_line_byte_col(session, x, y);
             let _ = session
                 .doc
                 .move_cursor_to_line_byte_col(target_line, approx_col);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeMoveCursor(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    direction: jint,
+    extend_selection: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let extend = extend_selection == JNI_TRUE;
+        with_session(pointer, |session| {
+            match direction {
+                0 => session.doc.move_cursor_horizontal(-1, extend),
+                1 => session.doc.move_cursor_horizontal(1, extend),
+                2 => session.doc.move_cursor_vertical(-1, extend),
+                3 => session.doc.move_cursor_vertical(1, extend),
+                4 => session.doc.move_cursor_line_boundary(false, extend),
+                5 => session.doc.move_cursor_line_boundary(true, extend),
+                _ => return,
+            }
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSelectAll(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.doc.select_all();
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSelectWordAt(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            let (line, col) = screen_coords_to_line_byte_col(session, x, y);
+            session.doc.select_word_at_line_byte_col(line, col);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeExtendSelectionAt(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            let (line, col) = screen_coords_to_line_byte_col(session, x, y);
+            session.doc.extend_selection_to_line_byte_col(line, col);
             session.render_now();
         });
     }));
@@ -667,6 +805,7 @@ struct TerminalSession {
     renderer: Arc<RenderEngine>,
     bus: SuiteEventBus,
     scroll_offset_lines: Arc<Mutex<usize>>,
+    pending_scroll_y: f32,
     density: Arc<Mutex<f32>>,
     viewport_width: f32,
     viewport_height: f32,
@@ -720,6 +859,7 @@ impl TerminalSession {
             renderer,
             bus,
             scroll_offset_lines,
+            pending_scroll_y: 0.0,
             density,
             viewport_width: 1080.0,
             viewport_height: 960.0,
@@ -799,6 +939,36 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
         let theme = match theme_name.trim().to_lowercase().as_str() {
             "nord" => SuiteTheme::nord(),
             _ => SuiteTheme::one_dark(),
+        };
+        with_terminal(pointer, |session| {
+            session
+                .pty
+                .emulator()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_theme(theme);
+            session.render_now();
+            true
+        })
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeSetThemeJson(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    json: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(json) = java_string(&env, &json) else {
+            return JNI_FALSE;
+        };
+        let Some(theme) = SuiteTheme::from_json_str(&json) else {
+            return JNI_FALSE;
         };
         with_terminal(pointer, |session| {
             session
@@ -958,7 +1128,12 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let line_h = 13.0 * dens.max(1.0) * 1.35;
-            let delta_lines = (dy / line_h).round() as isize;
+            session.pending_scroll_y += dy;
+            let delta_lines = (session.pending_scroll_y / line_h).trunc() as isize;
+            if delta_lines == 0 {
+                return;
+            }
+            session.pending_scroll_y -= (delta_lines as f32) * line_h;
             let max_scroll = session
                 .pty
                 .emulator()

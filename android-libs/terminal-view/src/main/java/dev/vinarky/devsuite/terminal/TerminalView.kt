@@ -1,5 +1,6 @@
 package dev.vinarky.devsuite.terminal
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.text.InputType
 import android.util.AttributeSet
@@ -62,6 +63,8 @@ class TerminalView @JvmOverloads constructor(
 
     fun setTheme(themeName: String): Boolean = terminal.setTheme(themeName)
 
+    fun setThemeJson(json: String): Boolean = terminal.setThemeJson(json)
+
     fun sendCommand(command: String): Boolean =
         terminal.writeBytes((command + "\n").toByteArray(Charsets.UTF_8))
 
@@ -90,9 +93,48 @@ class TerminalView @JvmOverloads constructor(
     override fun onCheckIsTextEditor(): Boolean = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.inputType = InputType.TYPE_NULL
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         return TerminalInputConnection()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleTerminalKeyEvent(event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun handleTerminalKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        if (event.isCtrlPressed && event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_V) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            val text = clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(context)
+                ?.toString()
+                ?: return false
+            return terminal.writeBytes(text.toByteArray(Charsets.UTF_8))
+        }
+        if (event.isCtrlPressed && event.keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
+            val ctrlByte = (event.keyCode - KeyEvent.KEYCODE_A + 1).toByte()
+            return terminal.writeBytes(byteArrayOf(ctrlByte))
+        }
+        val seq: ByteArray? = when (event.keyCode) {
+            KeyEvent.KEYCODE_ENTER -> byteArrayOf('\r'.code.toByte())
+            KeyEvent.KEYCODE_DEL -> byteArrayOf(0x7f)
+            KeyEvent.KEYCODE_TAB -> byteArrayOf('\t'.code.toByte())
+            KeyEvent.KEYCODE_ESCAPE -> byteArrayOf(0x1b)
+            KeyEvent.KEYCODE_DPAD_UP -> "\u001b[A".toByteArray()
+            KeyEvent.KEYCODE_DPAD_DOWN -> "\u001b[B".toByteArray()
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001b[C".toByteArray()
+            KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D".toByteArray()
+            else -> {
+                val ch = event.unicodeChar
+                if (ch > 0) String(Character.toChars(ch)).toByteArray(Charsets.UTF_8) else null
+            }
+        }
+        return seq != null && terminal.writeBytes(seq)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
@@ -122,25 +164,7 @@ class TerminalView @JvmOverloads constructor(
         }
 
         override fun sendKeyEvent(event: KeyEvent): Boolean {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val seq: ByteArray? = when (event.keyCode) {
-                    KeyEvent.KEYCODE_ENTER -> byteArrayOf('\r'.code.toByte())
-                    KeyEvent.KEYCODE_DEL -> byteArrayOf(0x7f)
-                    KeyEvent.KEYCODE_TAB -> byteArrayOf('\t'.code.toByte())
-                    KeyEvent.KEYCODE_ESCAPE -> byteArrayOf(0x1b)
-                    KeyEvent.KEYCODE_DPAD_UP -> "\u001b[A".toByteArray()
-                    KeyEvent.KEYCODE_DPAD_DOWN -> "\u001b[B".toByteArray()
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> "\u001b[C".toByteArray()
-                    KeyEvent.KEYCODE_DPAD_LEFT -> "\u001b[D".toByteArray()
-                    else -> {
-                        val ch = event.unicodeChar
-                        if (ch > 0) String(Character.toChars(ch)).toByteArray(Charsets.UTF_8) else null
-                    }
-                }
-                if (seq != null) {
-                    return terminal.writeBytes(seq)
-                }
-            }
+            if (handleTerminalKeyEvent(event)) return true
             return super.sendKeyEvent(event)
         }
     }
