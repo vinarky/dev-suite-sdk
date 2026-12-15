@@ -401,42 +401,9 @@ impl SyntaxHighlighter {
     }
 
     pub fn highlights(&self) -> Vec<HighlightSpan> {
-        self.highlights_in_range(0, self.buffer.len_bytes())
-    }
-
-    pub fn highlights_in_range(&self, start_byte: usize, end_byte: usize) -> Vec<HighlightSpan> {
-        let (Some(tree), Some(query)) = (self.tree.as_ref(), self.query.as_ref()) else {
-            return Vec::new();
-        };
-        if start_byte >= end_byte {
-            return Vec::new();
-        }
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(start_byte..end_byte);
-        let provider = RopeTextProvider {
-            rope: &self.buffer.rope,
-        };
         let mut spans = Vec::new();
-        let mut matches = cursor.matches(query, tree.root_node(), provider);
-        while let Some(m) = matches.next() {
-            for capture in m.captures {
-                let capture_name = &query.capture_names()[capture.index as usize];
-                if let Some(kind) = map_capture_name(capture_name) {
-                    let node = capture.node;
-                    let s = node.start_byte().max(start_byte);
-                    let e = node.end_byte().min(end_byte);
-                    if s < e {
-                        spans.push(HighlightSpan {
-                            start_byte: s,
-                            end_byte: e,
-                            kind,
-                        });
-                    }
-                }
-            }
-        }
+        collect_highlights(self.tree.root_node(), &mut spans);
         spans.sort_by_key(|span| (span.start_byte, span.end_byte));
-        spans.dedup_by_key(|span| (span.start_byte, span.end_byte));
         spans
     }
 }
