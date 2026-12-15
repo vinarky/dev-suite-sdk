@@ -22,5 +22,5 @@ android {
 }
 
 dependencies {
-    implementation(project(":suite-core"))
+    api(project(":suite-core"))
 }
