@@ -97,3 +97,10 @@ jobs:
         if: steps.detect.outputs.has_android == 'true'
         working-directory: android-libs
         run: ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest
+
+      - name: Upload sample-ide debug APK
+        if: steps.detect.outputs.has_android == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sample-ide-debug-apk
+          path: android-libs/sample-ide/build/outputs/apk/debug/sample-ide-debug.apk

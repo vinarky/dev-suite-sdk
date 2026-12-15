@@ -53,7 +53,12 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
 
 pub fn fuzzy_find_files(root: &Path, query: &str, limit: usize) -> Vec<FuzzyFileMatch> {
     let mut matches = Vec::new();
-    for entry in WalkBuilder::new(root).hidden(false).build().flatten() {
+    for entry in WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .build()
+        .flatten()
+    {
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
             continue;
         }
@@ -79,7 +84,12 @@ pub fn search_in_project(root: &Path, query: &str, limit: usize) -> Vec<ProjectS
         return Vec::new();
     }
     let mut results = Vec::new();
-    for entry in WalkBuilder::new(root).hidden(false).build().flatten() {
+    for entry in WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .build()
+        .flatten()
+    {
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
             continue;
         }
