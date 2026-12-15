@@ -33,10 +33,10 @@ class MainActivity : Activity() {
         "json" to "{\n  \"sdk\": \"dev-suite-sdk\",\n  \"engine\": \"rust-gpu\",\n  \"zeroBuiltinGrammar\": true,\n  \"features\": [\"ropey\", \"tree-sitter\", \"wgpu\"]\n}",
         "rust" to "fn main() {\n    let message = \"Hello from Rust!\";\n    println!(\"{message}\");\n}",
         "python" to "def fibonacci(n: int) -> int:\n    if n <= 1:\n        return n\n    return fibonacci(n - 1) + fibonacci(n - 2)\n",
-        "javascript" to "export function greet(name) {\n  const msg = `Hello, ${name}!`;\n  return msg;\n}\n",
+        "javascript" to "export function greet(name) {\n  const msg = `Hello, \${name}!`;\n  return msg;\n}\n",
         "html" to "<!DOCTYPE html>\n<html>\n  <head><title>DevSuite</title></head>\n  <body><h1>Hello Web</h1></body>\n</html>\n",
         "css" to ".editor {\n  background-color: #1e222a;\n  font-family: monospace;\n  line-height: 1.45;\n}\n",
-        "latex" to "\\documentclass{article}\n\\begin{document}\n\\section{Euler}\n$e^{i\\pi} + 1 = 0$\n\\end{document}\n",
+        "latex" to "\\documentclass{article}\n\\begin{document}\n\\section{Euler}\n\$e^{i\\pi} + 1 = 0\$\n\\end{document}\n",
         "r" to "x <- c(1, 2, 3, 4, 5)\nmean_val <- mean(x)\nprint(mean_val)\n",
         "matlab" to "function y = square_sum(a, b)\n  % Compute sum of squares\n  y = a.^2 + b.^2;\nend\n",
     )
