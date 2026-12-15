@@ -70,7 +70,7 @@ fn java_string(env: &JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeCreate(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCreate(
     _env: JNIEnv,
     _this: JObject,
 ) -> jlong {
@@ -85,7 +85,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeC
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeDestroy(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeDestroy(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -101,7 +101,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetText(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetText(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -120,7 +120,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceUtf16(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceUtf16(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -150,7 +150,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeUndo(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeUndo(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -165,7 +165,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeU
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeRedo(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeRedo(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -180,7 +180,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeGetText(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetText(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -198,7 +198,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeHighlights(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeHighlights(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,

@@ -121,6 +121,7 @@ enum RenderCommand {
         width: u32,
         height: u32,
     },
+    SetFocused(bool),
     Render(RenderFrame),
     DetachSurface(Arc<(Mutex<bool>, Condvar)>),
     Shutdown(Arc<(Mutex<bool>, Condvar)>),
@@ -154,6 +155,10 @@ impl RenderEngine {
 
     pub fn resize(&self, width: u32, height: u32) {
         let _ = self.sender.send(RenderCommand::Resize { width, height });
+    }
+
+    pub fn set_focused(&self, focused: bool) {
+        let _ = self.sender.send(RenderCommand::SetFocused(focused));
     }
 
     pub fn submit_frame(&self, frame: RenderFrame) {
@@ -273,7 +278,8 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
     let mut swash_cache = SwashCache::new();
     let mut gpu: Option<GpuSurfaceState> = None;
     let mut latest_frame: Option<RenderFrame> = None;
-    let mut cursor_visible = true;
+    let mut is_focused = false;
+    let mut cursor_visible = false;
     let mut last_blink = Instant::now();
 
     loop {
@@ -299,7 +305,7 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
                 } => {
                     drop(gpu.take());
                     gpu = init_android_gpu(window, width.max(1), height.max(1));
-                    cursor_visible = true;
+                    cursor_visible = is_focused;
                     last_blink = Instant::now();
                     should_draw = true;
                 }
@@ -315,9 +321,15 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
                         }
                     }
                 }
+                RenderCommand::SetFocused(focused) => {
+                    is_focused = focused;
+                    cursor_visible = focused;
+                    last_blink = Instant::now();
+                    should_draw = true;
+                }
                 RenderCommand::Render(frame) => {
                     latest_frame = Some(frame);
-                    cursor_visible = true;
+                    cursor_visible = is_focused;
                     last_blink = Instant::now();
                     should_draw = true;
                 }
@@ -334,6 +346,7 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
         }
 
         if !should_draw
+            && is_focused
             && last_blink.elapsed() >= BLINK_INTERVAL
             && latest_frame.as_ref().is_some_and(|f| f.cursor_line.is_some())
         {

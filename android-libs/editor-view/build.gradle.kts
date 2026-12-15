@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.vinarky.devsuite.editor"
+    namespace = "com.vinarky.devsuite.editor"
     compileSdk = 34
 
     defaultConfig {
@@ -36,7 +36,7 @@ afterEvaluate {
     publishing {
         publications {
             register<MavenPublication>("release") {
-                groupId = "dev.vinarky.devsuite"
+                groupId = "com.vinarky.devsuite"
                 artifactId = "editor-view"
                 version = "0.1.0"
                 from(components["release"])

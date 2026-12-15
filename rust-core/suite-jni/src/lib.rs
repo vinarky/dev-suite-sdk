@@ -52,6 +52,27 @@ impl EditorSession {
         self.renderer.submit_frame(frame);
     }
 
+    fn ensure_cursor_visible(&mut self) {
+        let font_size = 14.0 * self.density.max(1.0);
+        let line_height = font_size * 1.45;
+        let frame = self.doc.build_render_frame(
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_height,
+            self.density,
+        );
+        if let Some(cursor_line) = frame.cursor_line {
+            let cursor_top = (cursor_line as f32) * line_height;
+            let cursor_bottom = cursor_top + line_height;
+            if cursor_top < self.scroll_y {
+                self.scroll_y = cursor_top;
+            } else if cursor_bottom > self.scroll_y + self.viewport_height {
+                self.scroll_y = (cursor_bottom - self.viewport_height).max(0.0);
+            }
+        }
+        self.clamp_scroll();
+    }
+
     fn clamp_scroll(&mut self) {
         let font_size = 14.0 * self.density.max(1.0);
         let line_height = font_size * 1.45;
@@ -123,7 +144,7 @@ fn new_jstring(env: &JNIEnv<'_>, value: &str) -> jstring {
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeCreate(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCreate(
     _env: JNIEnv,
     _this: JObject,
 ) -> jlong {
@@ -137,7 +158,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeC
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeDestroy(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeDestroy(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -153,7 +174,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeAttachSurface(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeAttachSurface(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -194,7 +215,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeA
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeResizeSurface(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeResizeSurface(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -216,7 +237,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeDetachSurface(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeDetachSurface(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -233,7 +254,22 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetTheme(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetFocused(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    focused: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.renderer.set_focused(focused == JNI_TRUE);
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetTheme(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -259,7 +295,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetThemeJson(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetThemeJson(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -284,7 +320,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeCommitText(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCommitText(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -297,7 +333,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeC
         with_session(pointer, |session| {
             let ok = session.doc.insert_or_replace_selection(&text).is_ok();
             if ok {
-                session.clamp_scroll();
+                session.ensure_cursor_visible();
                 session.render_now();
             }
             ok
@@ -310,7 +346,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeC
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceAll(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceAll(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -343,7 +379,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetLanguage(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetLanguage(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -368,7 +404,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeLoadLanguagePackDir(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeLoadLanguagePackDir(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -393,7 +429,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeL
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeLoadDynamicLanguage(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeLoadDynamicLanguage(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -438,7 +474,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeL
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetText(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetText(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -465,7 +501,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceUtf16(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceUtf16(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -484,7 +520,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
         with_session(pointer, |session| {
             let ok = session.doc.replace_utf16(start, end, &replacement).is_ok();
             if ok {
-                session.clamp_scroll();
+                session.ensure_cursor_visible();
                 session.render_now();
             }
             ok
@@ -497,7 +533,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeDeleteSurroundingUtf16(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeDeleteSurroundingUtf16(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -515,7 +551,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
                 .delete_surrounding_utf16(before, after)
                 .unwrap_or(false);
             if ok {
-                session.clamp_scroll();
+                session.ensure_cursor_visible();
                 session.render_now();
             }
             ok
@@ -528,7 +564,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeD
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeUndo(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeUndo(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -537,7 +573,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeU
         with_session(pointer, |session| {
             let changed = session.doc.undo().unwrap_or(false);
             if changed {
-                session.clamp_scroll();
+                session.ensure_cursor_visible();
                 session.render_now();
             }
             changed
@@ -550,7 +586,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeU
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeRedo(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeRedo(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -559,7 +595,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
         with_session(pointer, |session| {
             let changed = session.doc.redo().unwrap_or(false);
             if changed {
-                session.clamp_scroll();
+                session.ensure_cursor_visible();
                 session.render_now();
             }
             changed
@@ -572,7 +608,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeR
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeGetCursorUtf16(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetCursorUtf16(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -588,7 +624,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSetSelectionUtf16(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetSelectionUtf16(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -615,7 +651,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeGetTextBeforeCursor(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetTextBeforeCursor(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -635,7 +671,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeGetTextAfterCursor(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetTextAfterCursor(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -655,7 +691,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeGetSelectedText(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetSelectedText(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -671,7 +707,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeScrollBy(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeScrollBy(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -705,7 +741,7 @@ fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (u
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeTapAt(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeTapAt(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -725,7 +761,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeT
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeMoveCursor(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeMoveCursor(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -744,6 +780,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeM
                 5 => session.doc.move_cursor_line_boundary(true, extend),
                 _ => return,
             }
+            session.ensure_cursor_visible();
             session.render_now();
         });
     }));
@@ -751,7 +788,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeM
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSelectAll(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSelectAll(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -766,7 +803,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeSelectWordAt(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSelectWordAt(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -784,7 +821,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeS
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeExtendSelectionAt(
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeExtendSelectionAt(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -812,7 +849,7 @@ struct TerminalSession {
 }
 
 impl TerminalSession {
-    fn new() -> Option<Self> {
+    fn new(working_dir: Option<&Path>) -> Option<Self> {
         let renderer = Arc::new(RenderEngine::new());
         let scroll_offset_lines = Arc::new(Mutex::new(0usize));
         let density = Arc::new(Mutex::new(2.0f32));
@@ -825,9 +862,10 @@ impl TerminalSession {
             Arc::new(Mutex::new(None));
         let emu_cb = Arc::clone(&emu_holder);
 
-        let pty = PtySession::spawn(
+        let pty = PtySession::spawn_in_dir(
             80,
             24,
+            working_dir,
             Arc::new(move || {
                 if let Some(emu) = emu_cb
                     .lock()
@@ -926,7 +964,7 @@ fn with_terminal<R>(
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeSetTheme(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeSetTheme(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -957,7 +995,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeSetThemeJson(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeSetThemeJson(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -987,12 +1025,27 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeCreate(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeSetFocused(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    focused: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_terminal(pointer, |session| {
+            session.renderer.set_focused(focused == JNI_TRUE);
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeCreate(
     _env: JNIEnv,
     _this: JObject,
 ) -> jlong {
     catch_unwind(|| {
-        TerminalSession::new()
+        TerminalSession::new(None)
             .map(|s| Arc::into_raw(Arc::new(Mutex::new(s))) as jlong)
             .unwrap_or(0)
     })
@@ -1001,7 +1054,23 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeDestroy(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeCreateInDir(
+    env: JNIEnv,
+    _this: JObject,
+    working_dir: JString,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let dir = java_string(&env, &working_dir).filter(|s| !s.is_empty());
+        TerminalSession::new(dir.as_deref().map(Path::new))
+            .map(|s| Arc::into_raw(Arc::new(Mutex::new(s))) as jlong)
+            .unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeDestroy(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1017,7 +1086,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeAttachSurface(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeAttachSurface(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1059,7 +1128,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeResizeSurface(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeResizeSurface(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1079,7 +1148,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeDetachSurface(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeDetachSurface(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1096,7 +1165,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeWriteBytes(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeWriteBytes(
     env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1106,7 +1175,18 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
         let Ok(bytes) = env.convert_byte_array(&data) else {
             return JNI_FALSE;
         };
-        with_terminal(pointer, |session| session.pty.write_bytes(&bytes).is_ok())
+        with_terminal(pointer, |session| {
+            let ok = session.pty.write_bytes(&bytes).is_ok();
+            if ok {
+                *session
+                    .scroll_offset_lines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+                session.pending_scroll_y = 0.0;
+                session.render_now();
+            }
+            ok
+        })
             .filter(|ok| *ok)
             .map_or(JNI_FALSE, |_| JNI_TRUE)
     }))
@@ -1115,7 +1195,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeScrollBy(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeScrollBy(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1154,7 +1234,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeTapAt(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeTapAt(
     _env: JNIEnv,
     _this: JObject,
     pointer: jlong,
@@ -1185,7 +1265,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeDispatchToEditor(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeDispatchToEditor(
     _env: JNIEnv,
     _this: JObject,
     terminal_ptr: jlong,
@@ -1216,7 +1296,7 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativ
 
 #[allow(non_snake_case)]
 #[no_mangle]
-pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeRunEditorSelection(
+pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativeRunEditorSelection(
     _env: JNIEnv,
     _this: JObject,
     editor_ptr: jlong,
@@ -1265,7 +1345,7 @@ mod tests {
     fn terminal_session_bridges_open_location_to_editor() {
         let mut editor = EditorSession::new().unwrap();
         editor.doc.set_text("{\n  \"line\": 2\n}").unwrap();
-        let term = TerminalSession::new().unwrap();
+        let term = TerminalSession::new(None).unwrap();
         term.pty
             .emulator()
             .lock()

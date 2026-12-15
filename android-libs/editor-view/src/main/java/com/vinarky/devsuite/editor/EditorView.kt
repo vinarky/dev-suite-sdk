@@ -1,4 +1,4 @@
-package dev.vinarky.devsuite.editor
+package com.vinarky.devsuite.editor
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -22,7 +22,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
-import dev.vinarky.devsuite.core.EditorNativeHandle
+import com.vinarky.devsuite.core.EditorNativeHandle
 
 class EditorView @JvmOverloads constructor(
     context: Context,
@@ -140,6 +140,7 @@ class EditorView @JvmOverloads constructor(
         val width = width.coerceAtLeast(1)
         val height = height.coerceAtLeast(1)
         editor.attachSurface(holder.surface, width, height, resources.displayMetrics.density)
+        editor.setFocused(hasFocus())
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -182,9 +183,23 @@ class EditorView @JvmOverloads constructor(
         return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
     }
 
+    override fun onFocusChanged(
+        gainFocus: Boolean,
+        direction: Int,
+        previouslyFocusedRect: Rect?,
+    ) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        editor.setFocused(gainFocus)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (handleEditorKeyEvent(event)) return true
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_TAB) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun handleEditorKeyEvent(event: KeyEvent): Boolean {

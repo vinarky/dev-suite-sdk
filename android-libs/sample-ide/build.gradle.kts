@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.vinarky.devsuite.sample"
+    namespace = "com.vinarky.devsuite.sample"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "dev.vinarky.devsuite.sample"
+        applicationId = "com.vinarky.devsuite.sample"
         minSdk = 24
         targetSdk = 34
         versionCode = 1

@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.vinarky.devsuite.core"
+    namespace = "com.vinarky.devsuite.core"
     compileSdk = 34
 
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
@@ -38,7 +38,7 @@ afterEvaluate {
     publishing {
         publications {
             register<MavenPublication>("release") {
-                groupId = "dev.vinarky.devsuite"
+                groupId = "com.vinarky.devsuite"
                 artifactId = "suite-core"
                 version = "0.1.0"
                 from(components["release"])

@@ -1,4 +1,4 @@
-package dev.vinarky.devsuite.core
+package com.vinarky.devsuite.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
