@@ -15,7 +15,6 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
-import dev.vinarky.devsuite.core.EditorLanguage
 import dev.vinarky.devsuite.core.EditorNativeHandle
 
 class EditorView @JvmOverloads constructor(
@@ -136,9 +135,24 @@ class EditorView @JvmOverloads constructor(
 
     fun nativeHandle(): EditorNativeHandle = editor
 
-    fun setLanguage(language: EditorLanguage): Boolean {
+    fun setLanguage(languageName: String): Boolean {
         clearComposingRange()
-        return editor.setLanguage(language)
+        return editor.setLanguage(languageName)
+    }
+
+    fun loadLanguagePackDir(packDir: String): Boolean {
+        clearComposingRange()
+        return editor.loadLanguagePackDir(packDir)
+    }
+
+    fun loadDynamicLanguage(
+        name: String,
+        libraryPath: String,
+        symbolName: String = "",
+        highlightsScm: String,
+    ): Boolean {
+        clearComposingRange()
+        return editor.loadDynamicLanguage(name, libraryPath, symbolName, highlightsScm)
     }
 
     fun setText(source: String): Boolean {

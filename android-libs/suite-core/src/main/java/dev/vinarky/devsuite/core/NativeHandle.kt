@@ -7,24 +7,22 @@ interface NativeHandle : AutoCloseable {
     val pointer: Long
 }
 
-enum class EditorLanguage(val nativeId: Int) {
-    PLAIN_TEXT(0),
-    JSON(1),
-    RUST(2),
-    PYTHON(3),
-    JAVA(4),
-    ;
-
-    companion object {
-        fun fromExtension(extension: String): EditorLanguage =
-            when (extension.trimStart('.').lowercase()) {
-                "json" -> JSON
-                "rs" -> RUST
-                "py" -> PYTHON
-                "java" -> JAVA
-                else -> PLAIN_TEXT
-            }
-    }
+object EditorLanguageRegistry {
+    fun languageNameForExtension(extension: String): String =
+        when (extension.trimStart('.').lowercase()) {
+            "json" -> "json"
+            "rs" -> "rust"
+            "py" -> "python"
+            "java" -> "java"
+            "html", "htm" -> "html"
+            "css" -> "css"
+            "js", "mjs", "cjs" -> "javascript"
+            "ts", "tsx" -> "typescript"
+            "tex" -> "latex"
+            "m" -> "matlab"
+            "r" -> "r"
+            else -> "plaintext"
+        }
 }
 
 class EditorNativeHandle private constructor() : NativeHandle {
@@ -58,9 +56,27 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
-    fun setLanguage(language: EditorLanguage): Boolean {
+    fun setLanguage(languageName: String): Boolean {
         val handle = pointer
-        return handle != 0L && nativeSetLanguage(handle, language.nativeId)
+        return handle != 0L && nativeSetLanguage(handle, languageName)
+    }
+
+    @Synchronized
+    fun loadLanguagePackDir(packDir: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeLoadLanguagePackDir(handle, packDir)
+    }
+
+    @Synchronized
+    fun loadDynamicLanguage(
+        name: String,
+        libraryPath: String,
+        symbolName: String = "",
+        highlightsScm: String,
+    ): Boolean {
+        val handle = pointer
+        return handle != 0L &&
+            nativeLoadDynamicLanguage(handle, name, libraryPath, symbolName, highlightsScm)
     }
 
     @Synchronized
@@ -168,7 +184,15 @@ class EditorNativeHandle private constructor() : NativeHandle {
     )
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
-    private external fun nativeSetLanguage(pointer: Long, languageId: Int): Boolean
+    private external fun nativeSetLanguage(pointer: Long, languageName: String): Boolean
+    private external fun nativeLoadLanguagePackDir(pointer: Long, packDir: String): Boolean
+    private external fun nativeLoadDynamicLanguage(
+        pointer: Long,
+        name: String,
+        libraryPath: String,
+        symbolName: String,
+        highlightsScm: String,
+    ): Boolean
     private external fun nativeSetText(pointer: Long, text: String): Boolean
     private external fun nativeReplaceUtf16(
         pointer: Long,

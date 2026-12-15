@@ -2,7 +2,6 @@ package dev.vinarky.devsuite.sample
 
 import android.app.Instrumentation
 import android.content.Context
-import dev.vinarky.devsuite.core.EditorLanguage
 import dev.vinarky.devsuite.editor.EditorView
 import dev.vinarky.devsuite.terminal.TerminalView
 import org.junit.Assert.assertTrue
@@ -15,9 +14,9 @@ class EditorTerminalSmokeTest {
         val editor = EditorView(context)
         val terminal = TerminalView(context)
         try {
-            assertTrue(editor.setLanguage(EditorLanguage.RUST))
-            assertTrue(editor.setText("fn main() {}\n"))
-            assertTrue(editor.replaceText(10, 10, "let x = 1;"))
+            assertTrue(editor.setLanguage("json"))
+            assertTrue(editor.setText("{\"ok\": true}\n"))
+            assertTrue(editor.replaceText(1, 5, "\"id\""))
             assertTrue(editor.undo())
             assertTrue(editor.redo())
             terminal.linkEditor(editor.nativeHandle())
