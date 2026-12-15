@@ -1,11 +1,11 @@
-package dev.vinarky.devsuite.sample
+package com.vinarky.devsuite.sample
 
 import android.app.Activity
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
-import dev.vinarky.devsuite.editor.EditorView
-import dev.vinarky.devsuite.terminal.TerminalView
+import com.vinarky.devsuite.editor.EditorView
+import com.vinarky.devsuite.terminal.TerminalView
 
 class MainActivity : Activity() {
     private lateinit var editorView: EditorView

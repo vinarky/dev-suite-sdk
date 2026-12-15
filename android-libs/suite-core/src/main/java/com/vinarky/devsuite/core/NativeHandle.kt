@@ -1,4 +1,4 @@
-package dev.vinarky.devsuite.core
+package com.vinarky.devsuite.core
 
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
@@ -52,6 +52,14 @@ class EditorNativeHandle private constructor() : NativeHandle {
         val handle = pointer
         if (handle != 0L) {
             nativeDetachSurface(handle)
+        }
+    }
+
+    @Synchronized
+    fun setFocused(focused: Boolean) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSetFocused(handle, focused)
         }
     }
 
@@ -240,6 +248,7 @@ class EditorNativeHandle private constructor() : NativeHandle {
     )
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
+    private external fun nativeSetFocused(pointer: Long, focused: Boolean)
     private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
     private external fun nativeSetThemeJson(pointer: Long, json: String): Boolean
     private external fun nativeCommitText(pointer: Long, text: String): Boolean

@@ -538,14 +538,23 @@ impl PtySession {
         rows: usize,
         on_dirty: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
+        Self::spawn_in_dir(cols, rows, None, on_dirty)
+    }
+
+    pub fn spawn_in_dir(
+        cols: usize,
+        rows: usize,
+        working_dir: Option<&std::path::Path>,
+        on_dirty: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
         let emulator = Arc::new(Mutex::new(TerminalEmulator::new(cols, rows)));
         #[cfg(unix)]
         {
-            Self::spawn_unix(emulator, cols, rows, on_dirty)
+            Self::spawn_unix(emulator, cols, rows, working_dir, on_dirty)
         }
         #[cfg(not(unix))]
         {
-            let _ = on_dirty;
+            let _ = (working_dir, on_dirty);
             Ok(Self { emulator })
         }
     }
@@ -609,9 +618,15 @@ impl PtySession {
         emulator: Arc<Mutex<TerminalEmulator>>,
         cols: usize,
         rows: usize,
+        working_dir: Option<&std::path::Path>,
         on_dirty: Arc<dyn Fn() + Send + Sync>,
     ) -> std::io::Result<Self> {
         use std::ffi::CString;
+
+        let working_dir_cstr = working_dir
+            .filter(|dir| dir.exists())
+            .and_then(|dir| dir.to_str())
+            .and_then(|s| CString::new(s).ok());
 
         let mut master_fd: libc::c_int = -1;
         let mut slave_fd: libc::c_int = -1;
@@ -656,6 +671,12 @@ impl PtySession {
                     libc::close(slave_fd);
                 }
 
+                if let Some(dir_c) = working_dir_cstr.as_ref() {
+                    libc::chdir(dir_c.as_ptr());
+                    if let Ok(k_home) = CString::new("HOME") {
+                        libc::setenv(k_home.as_ptr(), dir_c.as_ptr(), 1);
+                    }
+                }
                 if let (Ok(k_term), Ok(v_term), Ok(k_color), Ok(v_color)) = (
                     CString::new("TERM"),
                     CString::new("xterm-256color"),

@@ -1,7 +1,8 @@
-package dev.vinarky.devsuite.terminal
+package com.vinarky.devsuite.terminal
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Rect
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.GestureDetector
@@ -13,15 +14,16 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
-import dev.vinarky.devsuite.core.EditorNativeHandle
-import dev.vinarky.devsuite.core.TerminalNativeHandle
+import com.vinarky.devsuite.core.EditorNativeHandle
+import com.vinarky.devsuite.core.TerminalNativeHandle
 
 class TerminalView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
+    workingDir: String? = context.filesDir?.absolutePath,
 ) : SurfaceView(context, attrs), SurfaceHolder.Callback, AutoCloseable {
 
-    private val terminal = TerminalNativeHandle.create()
+    private val terminal = TerminalNativeHandle.create(workingDir)
     private var linkedEditor: EditorNativeHandle? = null
 
     private val gestureDetector = GestureDetector(
@@ -80,6 +82,7 @@ class TerminalView @JvmOverloads constructor(
             height.coerceAtLeast(1),
             resources.displayMetrics.density,
         )
+        terminal.setFocused(hasFocus())
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -98,9 +101,23 @@ class TerminalView @JvmOverloads constructor(
         return TerminalInputConnection()
     }
 
+    override fun onFocusChanged(
+        gainFocus: Boolean,
+        direction: Int,
+        previouslyFocusedRect: Rect?,
+    ) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        terminal.setFocused(gainFocus)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (handleTerminalKeyEvent(event)) return true
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_TAB) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun handleTerminalKeyEvent(event: KeyEvent): Boolean {

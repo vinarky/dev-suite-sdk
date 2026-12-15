@@ -1,10 +1,12 @@
-package dev.vinarky.devsuite.core
+package com.vinarky.devsuite.core
 
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
 
-class TerminalNativeHandle private constructor() : NativeHandle {
-    private val nativePointer = AtomicLong(nativeCreate())
+class TerminalNativeHandle private constructor(
+    initialPointer: Long,
+) : NativeHandle {
+    private val nativePointer = AtomicLong(initialPointer)
 
     override val pointer: Long
         get() = nativePointer.get()
@@ -30,6 +32,14 @@ class TerminalNativeHandle private constructor() : NativeHandle {
         val handle = pointer
         if (handle != 0L) {
             nativeDetachSurface(handle)
+        }
+    }
+
+    @Synchronized
+    fun setFocused(focused: Boolean) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSetFocused(handle, focused)
         }
     }
 
@@ -89,6 +99,7 @@ class TerminalNativeHandle private constructor() : NativeHandle {
     }
 
     private external fun nativeCreate(): Long
+    private external fun nativeCreateInDir(workingDir: String): Long
     private external fun nativeDestroy(pointer: Long)
     private external fun nativeAttachSurface(
         pointer: Long,
@@ -99,6 +110,7 @@ class TerminalNativeHandle private constructor() : NativeHandle {
     )
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
+    private external fun nativeSetFocused(pointer: Long, focused: Boolean)
     private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
     private external fun nativeSetThemeJson(pointer: Long, json: String): Boolean
     private external fun nativeWriteBytes(pointer: Long, data: ByteArray): Boolean
@@ -112,10 +124,15 @@ class TerminalNativeHandle private constructor() : NativeHandle {
             System.loadLibrary("devsuite")
         }
 
-        fun create(): TerminalNativeHandle {
-            val terminal = TerminalNativeHandle()
-            check(terminal.pointer != 0L) { "Unable to create native terminal" }
-            return terminal
+        fun create(workingDir: String? = null): TerminalNativeHandle {
+            val probe = TerminalNativeHandle(0L)
+            val ptr = if (workingDir.isNullOrEmpty()) {
+                probe.nativeCreate()
+            } else {
+                probe.nativeCreateInDir(workingDir)
+            }
+            check(ptr != 0L) { "Unable to create native terminal" }
+            return TerminalNativeHandle(ptr)
         }
     }
 }
