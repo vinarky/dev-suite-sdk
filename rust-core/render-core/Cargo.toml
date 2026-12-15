@@ -9,7 +9,7 @@ bytemuck = { version = "1.21", features = ["derive"] }
 cosmic-text = "0.12"
 pollster = "0.4"
 raw-window-handle = "0.6"
-wgpu = { version = "24.0", default-features = false, features = ["wgsl", "gles", "vulkan"] }
+wgpu = "24.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"
