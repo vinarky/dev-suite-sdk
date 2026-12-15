@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "dev-suite-sdk-android"
-include(":suite-core", ":editor-view", ":sample-ide")
+include(":suite-core", ":editor-view", ":terminal-view", ":sample-ide")

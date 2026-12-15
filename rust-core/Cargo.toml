@@ -3,6 +3,7 @@ members = [
     "shared-abi",
     "render-core",
     "editor-core",
+    "terminal-core",
     "editor-jni",
     "suite-jni",
 ]

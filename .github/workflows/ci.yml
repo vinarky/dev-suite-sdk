@@ -39,8 +39,8 @@ jobs:
             echo "Architecture violation: shared-abi must remain free of heavy dependencies"
             exit 1
           fi
-          if grep -rnE 'override fun onDraw\(|var text:[[:space:]]*String' android-libs/editor-view/src; then
-            echo "Architecture violation: editor-view must use SurfaceView + Rust GPU rendering without Kotlin text duplication"
+          if grep -rnE 'override fun onDraw\(|var text:[[:space:]]*String' android-libs/editor-view/src android-libs/terminal-view/src; then
+            echo "Architecture violation: editor-view and terminal-view must use SurfaceView + Rust GPU rendering without Kotlin text duplication"
             exit 1
           fi
 

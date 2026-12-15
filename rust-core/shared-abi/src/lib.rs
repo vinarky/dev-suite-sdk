@@ -1,6 +1,48 @@
 use core::ffi::c_void;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 pub type NativeHandle = *mut c_void;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuiteEvent {
+    RunCommand(String),
+    SendSelection(String),
+    SyncWorkingDir(String),
+    OpenLocation {
+        path: String,
+        line: usize,
+        col: usize,
+    },
+    NotifyFileChanged(String),
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct SuiteEventBus {
+    queue: Arc<Mutex<VecDeque<SuiteEvent>>>,
+}
+
+impl SuiteEventBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn publish(&self, event: SuiteEvent) {
+        let mut guard = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.push_back(event);
+    }
+
+    pub fn drain(&self) -> Vec<SuiteEvent> {
+        let mut guard = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.drain(..).collect()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RgbaColor {

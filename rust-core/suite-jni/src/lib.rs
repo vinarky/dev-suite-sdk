@@ -1,12 +1,14 @@
 use core::ffi::c_void;
 use editor_core::EditorDocument;
-use jni::objects::{JObject, JString};
+use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use render_core::RenderEngine;
+use shared_abi::{SuiteEvent, SuiteEventBus};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 use std::sync::{Arc, Mutex};
+use terminal_core::{emit_location_if_detected, PtySession};
 
 const JNI_VERSION_1_6: i32 = 0x0001_0006;
 
@@ -505,9 +507,379 @@ pub extern "system" fn Java_dev_vinarky_devsuite_core_EditorNativeHandle_nativeT
     }));
 }
 
+struct TerminalSession {
+    pty: PtySession,
+    renderer: Arc<RenderEngine>,
+    bus: SuiteEventBus,
+    scroll_offset_lines: Arc<Mutex<usize>>,
+    density: Arc<Mutex<f32>>,
+    viewport_width: f32,
+    viewport_height: f32,
+}
+
+impl TerminalSession {
+    fn new() -> Option<Self> {
+        let renderer = Arc::new(RenderEngine::new());
+        let scroll_offset_lines = Arc::new(Mutex::new(0usize));
+        let density = Arc::new(Mutex::new(2.0f32));
+        let bus = SuiteEventBus::new();
+
+        let r_clone = Arc::clone(&renderer);
+        let s_clone = Arc::clone(&scroll_offset_lines);
+        let d_clone = Arc::clone(&density);
+        let emu_holder: Arc<Mutex<Option<Arc<Mutex<terminal_core::TerminalEmulator>>>>> =
+            Arc::new(Mutex::new(None));
+        let emu_cb = Arc::clone(&emu_holder);
+
+        let pty = PtySession::spawn(
+            80,
+            24,
+            Arc::new(move || {
+                if let Some(emu) = emu_cb
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    let scroll = *s_clone
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let dens = *d_clone
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let frame = emu
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .build_render_frame(scroll, dens);
+                    r_clone.submit_frame(frame);
+                }
+            }),
+        )
+        .ok()?;
+
+        *emu_holder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(pty.emulator()));
+
+        Some(Self {
+            pty,
+            renderer,
+            bus,
+            scroll_offset_lines,
+            density,
+            viewport_width: 1080.0,
+            viewport_height: 960.0,
+        })
+    }
+
+    fn render_now(&self) {
+        let scroll = *self
+            .scroll_offset_lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dens = *self
+            .density
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let frame = self
+            .pty
+            .emulator()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .build_render_frame(scroll, dens);
+        self.renderer.submit_frame(frame);
+    }
+
+    fn update_grid_size(&mut self, width: f32, height: f32) {
+        self.viewport_width = width.max(1.0);
+        self.viewport_height = height.max(1.0);
+        let dens = *self
+            .density
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let font_size = 13.0 * dens.max(1.0);
+        let char_w = font_size * 0.6;
+        let line_h = font_size * 1.35;
+        let cols = (self.viewport_width / char_w).floor().max(10.0) as usize;
+        let rows = (self.viewport_height / line_h).floor().max(4.0) as usize;
+        self.pty.resize(cols, rows);
+    }
+}
+
+type TerminalHandle = Arc<Mutex<TerminalSession>>;
+
+fn terminal_handle(pointer: jlong) -> Option<TerminalHandle> {
+    if pointer == 0 {
+        return None;
+    }
+    let pointer = pointer as *const Mutex<TerminalSession>;
+    unsafe {
+        Arc::increment_strong_count(pointer);
+        Some(Arc::from_raw(pointer))
+    }
+}
+
+fn with_terminal<R>(
+    pointer: jlong,
+    operation: impl FnOnce(&mut TerminalSession) -> R,
+) -> Option<R> {
+    let session = terminal_handle(pointer)?;
+    let mut guard = session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Some(operation(&mut guard))
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeCreate(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jlong {
+    catch_unwind(|| {
+        TerminalSession::new()
+            .map(|s| Arc::into_raw(Arc::new(Mutex::new(s))) as jlong)
+            .unwrap_or(0)
+    })
+    .unwrap_or(0)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeDestroy(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if pointer != 0 {
+            unsafe {
+                drop(Arc::from_raw(pointer as *const Mutex<TerminalSession>));
+            }
+        }
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeAttachSurface(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    surface: JObject,
+    width: jint,
+    height: jint,
+    density: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(target_os = "android")]
+        let window_ptr = unsafe {
+            let raw = ndk_sys::ANativeWindow_fromSurface(
+                env.get_raw().cast(),
+                surface.as_raw().cast(),
+            );
+            render_core::AndroidWindowPtr::from_raw(raw.cast())
+        };
+        #[cfg(not(target_os = "android"))]
+        let window_ptr: Option<render_core::AndroidWindowPtr> = {
+            let _ = (&env, &surface);
+            None
+        };
+
+        with_terminal(pointer, |session| {
+            *session
+                .density
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = density.max(1.0);
+            session.update_grid_size(width.max(1) as f32, height.max(1) as f32);
+            if let Some(window) = window_ptr {
+                session
+                    .renderer
+                    .attach_android_window(window, width.max(1) as u32, height.max(1) as u32);
+            }
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeResizeSurface(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    width: jint,
+    height: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_terminal(pointer, |session| {
+            let w = width.max(1);
+            let h = height.max(1);
+            session.update_grid_size(w as f32, h as f32);
+            session.renderer.resize(w as u32, h as u32);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeDetachSurface(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(session) = terminal_handle(pointer) {
+            let guard = session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.renderer.detach_surface_sync();
+        }
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeWriteBytes(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    data: JByteArray,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(&data) else {
+            return JNI_FALSE;
+        };
+        with_terminal(pointer, |session| session.pty.write_bytes(&bytes).is_ok())
+            .filter(|ok| *ok)
+            .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeScrollBy(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    dy: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_terminal(pointer, |session| {
+            let dens = *session
+                .density
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let line_h = 13.0 * dens.max(1.0) * 1.35;
+            let delta_lines = (dy / line_h).round() as isize;
+            let max_scroll = session
+                .pty
+                .emulator()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .scrollback_len();
+            let mut scroll = session
+                .scroll_offset_lines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let updated = (*scroll as isize + delta_lines).clamp(0, max_scroll as isize) as usize;
+            *scroll = updated;
+            drop(scroll);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeTapAt(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    _x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_terminal(pointer, |session| {
+            let dens = *session
+                .density
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let line_h = 13.0 * dens.max(1.0) * 1.35;
+            let row = (y.max(0.0) / line_h).floor() as usize;
+            let line_text = session
+                .pty
+                .emulator()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .line_text(row);
+            line_text.is_some_and(|text| emit_location_if_detected(&text, &session.bus))
+        })
+        .filter(|matched| *matched)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeDispatchToEditor(
+    _env: JNIEnv,
+    _this: JObject,
+    terminal_ptr: jlong,
+    editor_ptr: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let events = with_terminal(terminal_ptr, |term| term.bus.drain()).unwrap_or_default();
+        let mut handled = false;
+        for event in events {
+            if let SuiteEvent::OpenLocation { line, col, .. } = event {
+                with_session(editor_ptr, |editor| {
+                    let _ = editor
+                        .doc
+                        .move_cursor_to_line_byte_col(line.saturating_sub(1), col.saturating_sub(1));
+                    editor.render_now();
+                    handled = true;
+                });
+            }
+        }
+        if handled {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_dev_vinarky_devsuite_core_TerminalNativeHandle_nativeRunEditorSelection(
+    _env: JNIEnv,
+    _this: JObject,
+    editor_ptr: jlong,
+    terminal_ptr: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let selection = with_session(editor_ptr, |editor| editor.doc.selected_text())
+            .filter(|s| !s.is_empty());
+        let Some(cmd) = selection else {
+            return JNI_FALSE;
+        };
+        let payload = format!("{cmd}\n");
+        with_terminal(terminal_ptr, |term| {
+            term.pty.write_bytes(payload.as_bytes()).is_ok()
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::EditorSession;
+    use super::{EditorSession, TerminalSession};
 
     #[test]
     fn reports_jni_version_1_6() {
@@ -526,5 +898,22 @@ mod tests {
         assert_eq!(before, "  \"k");
         assert_eq!(after, "\": 1");
         session.render_now();
+    }
+
+    #[test]
+    fn terminal_session_bridges_open_location_to_editor() {
+        let mut editor = EditorSession::new().unwrap();
+        editor.doc.set_text("{\n  \"line\": 2\n}").unwrap();
+        let term = TerminalSession::new().unwrap();
+        term.pty
+            .emulator()
+            .lock()
+            .unwrap()
+            .feed_bytes(b"error at src/test.json:2:3\r\n");
+
+        let line = term.pty.emulator().lock().unwrap().line_text(0).unwrap();
+        assert!(terminal_core::emit_location_if_detected(&line, &term.bus));
+        let events = term.bus.drain();
+        assert_eq!(events.len(), 1);
     }
 }
