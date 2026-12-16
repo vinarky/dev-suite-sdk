@@ -317,7 +317,7 @@ impl LanguageRegistry {
             RegisteredLanguage {
                 _library: None,
                 language,
-                highlights_scm: highlights_scm.to_owned(),
+                highlights_scm: highlights_scm.trim_start_matches('\u{feff}').to_owned(),
             },
         );
     }
@@ -333,8 +333,17 @@ impl LanguageRegistry {
             spec.symbol_name.trim().to_owned()
         };
 
-        let library = unsafe { Library::new(&spec.so_path) }
-            .map_err(|_| SyntaxError::LanguageUnavailable)?;
+        let library = unsafe {
+            Library::new(&spec.so_path).or_else(|err| {
+                if let Some(file_name) = spec.so_path.file_name() {
+                    if Path::new(file_name) != spec.so_path.as_path() {
+                        return Library::new(file_name);
+                    }
+                }
+                Err(err)
+            })
+        }
+        .map_err(|_| SyntaxError::LanguageUnavailable)?;
         let language = unsafe {
             let func = library
                 .get::<unsafe extern "C" fn() -> *const tree_sitter::ffi::TSLanguage>(
@@ -343,7 +352,8 @@ impl LanguageRegistry {
                 .map_err(|_| SyntaxError::LanguageUnavailable)?;
             Language::from_raw(func())
         };
-        Query::new(&language, &spec.highlights_scm)
+        let highlights_scm = spec.highlights_scm.trim_start_matches('\u{feff}').to_owned();
+        Query::new(&language, &highlights_scm)
             .map_err(|_| SyntaxError::LanguageUnavailable)?;
 
         self.languages.insert(
@@ -351,7 +361,7 @@ impl LanguageRegistry {
             RegisteredLanguage {
                 _library: Some(Arc::new(library)),
                 language,
-                highlights_scm: spec.highlights_scm,
+                highlights_scm,
             },
         );
         Ok(())
@@ -366,7 +376,7 @@ impl LanguageRegistry {
         let mut name = String::new();
         let mut library_rel = String::new();
         let mut symbol_name = String::new();
-        for raw_line in manifest.lines() {
+        for raw_line in manifest.trim_start_matches('\u{feff}').lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -385,7 +395,12 @@ impl LanguageRegistry {
         if name.is_empty() || library_rel.is_empty() {
             return Err(SyntaxError::LanguageUnavailable);
         }
-        let so_path = dir.join(library_rel);
+        let candidate_path = dir.join(&library_rel);
+        let so_path = if candidate_path.exists() {
+            candidate_path
+        } else {
+            PathBuf::from(&library_rel)
+        };
         self.load_dynamic(LanguageSpec {
             name: name.clone(),
             so_path,

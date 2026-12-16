@@ -1,4 +1,4 @@
-﻿(line_comment) @comment
+(line_comment) @comment
 (multiline_comment) @comment
 (string_literal) @string
 (integer_literal) @number

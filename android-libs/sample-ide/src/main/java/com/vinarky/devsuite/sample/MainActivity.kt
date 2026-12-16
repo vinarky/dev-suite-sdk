@@ -223,10 +223,14 @@ class MainActivity : Activity() {
         val scm = runCatching { assets.open(scmPath).bufferedReader().readText() }.getOrNull()
             ?: return false
         val soFile = File(applicationInfo.nativeLibraryDir, "libtree_sitter_$lang.so")
-        if (!soFile.exists()) return false
+        val libraryPath = if (soFile.exists()) {
+            soFile.absolutePath
+        } else {
+            "libtree_sitter_$lang.so"
+        }
         return editorView.loadDynamicLanguage(
             name = lang,
-            libraryPath = soFile.absolutePath,
+            libraryPath = libraryPath,
             symbolName = "tree_sitter_$lang",
             highlightsScm = scm,
         )

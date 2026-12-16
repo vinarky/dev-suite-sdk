@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (block_mapping_pair key: (_) @property)
 (string_scalar) @string
 (double_quote_scalar) @string

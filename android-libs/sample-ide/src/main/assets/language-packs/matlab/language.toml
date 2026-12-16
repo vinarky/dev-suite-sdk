@@ -1,4 +1,4 @@
-﻿name = "matlab"
+name = "matlab"
 library = "libtree_sitter_matlab.so"
 symbol = "tree_sitter_matlab"
 

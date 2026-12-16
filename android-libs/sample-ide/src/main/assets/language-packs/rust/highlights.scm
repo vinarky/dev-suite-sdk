@@ -1,4 +1,4 @@
-﻿(line_comment) @comment
+(line_comment) @comment
 (block_comment) @comment
 (string_literal) @string
 (raw_string_literal) @string
@@ -11,4 +11,6 @@
 (function_item name: (identifier) @function)
 (call_expression function: (identifier) @function)
 (macro_invocation macro: (identifier) @function.macro)
-["fn" "let" "mut" "const" "static" "pub" "struct" "enum" "impl" "trait" "for" "in" "while" "loop" "if" "else" "match" "return" "use" "mod" "crate" "where" "async" "await" "unsafe" "type" "as"] @keyword
+(mutable_specifier) @keyword
+(crate) @keyword
+["fn" "let" "const" "static" "pub" "struct" "enum" "impl" "trait" "for" "in" "while" "loop" "if" "else" "match" "return" "use" "mod" "where" "async" "await" "unsafe" "type" "as"] @keyword

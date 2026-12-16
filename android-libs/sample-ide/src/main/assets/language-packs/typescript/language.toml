@@ -1,4 +1,4 @@
-﻿name = "typescript"
+name = "typescript"
 library = "libtree_sitter_typescript.so"
 symbol = "tree_sitter_typescript"
 

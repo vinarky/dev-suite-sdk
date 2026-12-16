@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (string_literal) @string
 (number_literal) @number
 [(true) (false) (nullptr)] @constant.builtin

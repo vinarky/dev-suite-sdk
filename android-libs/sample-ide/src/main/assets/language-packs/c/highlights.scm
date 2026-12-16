@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (string_literal) @string
 (char_literal) @string
 (number_literal) @number

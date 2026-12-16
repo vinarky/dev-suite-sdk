@@ -1,4 +1,4 @@
-﻿name = "markdown"
+name = "markdown"
 library = "libtree_sitter_markdown.so"
 symbol = "tree_sitter_markdown"
 

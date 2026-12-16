@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (tag_name) @keyword
 (class_name) @type
 (id_name) @function

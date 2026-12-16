@@ -236,45 +236,43 @@ impl Drop for RenderEngine {
     }
 }
 
-struct GpuSurfaceState {
-    #[allow(dead_code)]
-    instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    screen_buffer: wgpu::Buffer,
-    screen_bind_group: wgpu::BindGroup,
-    atlas_texture: wgpu::Texture,
-    atlas_bind_group: wgpu::BindGroup,
-    atlas: ShelfAtlas,
-    vertices: Vec<Vertex>,
-    indices: Vec<u32>,
-    fg_vertices: Vec<Vertex>,
-    fg_indices: Vec<u32>,
-    window: Option<AndroidWindowPtr>,
-}
+struct NativeWindowGuard(Option<AndroidWindowPtr>);
 
-impl GpuSurfaceState {
-    fn release_window(&mut self) {
+impl Drop for NativeWindowGuard {
+    fn drop(&mut self) {
         #[cfg(target_os = "android")]
-        if let Some(window) = self.window.take() {
+        if let Some(window) = self.0.take() {
             unsafe {
                 ndk_sys::ANativeWindow_release(window.as_ptr().cast());
             }
         }
         #[cfg(not(target_os = "android"))]
         {
-            self.window = None;
+            self.0 = None;
         }
     }
 }
 
-impl Drop for GpuSurfaceState {
-    fn drop(&mut self) {
-        self.release_window();
-    }
+struct GpuSurfaceState {
+    // Field drop order is declaration order: drop `surface` and `device`
+    // before releasing `ANativeWindow` via `NativeWindowGuard`.
+    surface: wgpu::Surface<'static>,
+    pipeline: wgpu::RenderPipeline,
+    screen_bind_group: wgpu::BindGroup,
+    screen_buffer: wgpu::Buffer,
+    atlas_bind_group: wgpu::BindGroup,
+    atlas_texture: wgpu::Texture,
+    queue: wgpu::Queue,
+    device: wgpu::Device,
+    #[allow(dead_code)]
+    instance: wgpu::Instance,
+    config: wgpu::SurfaceConfiguration,
+    atlas: ShelfAtlas,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    fg_vertices: Vec<Vertex>,
+    fg_indices: Vec<u32>,
+    _window: NativeWindowGuard,
 }
 
 fn create_font_system() -> FontSystem {
@@ -640,22 +638,22 @@ fn build_gpu_state(
     });
 
     Some(GpuSurfaceState {
-        instance,
         surface,
-        device,
-        queue,
-        config,
         pipeline,
-        screen_buffer,
         screen_bind_group,
-        atlas_texture,
+        screen_buffer,
         atlas_bind_group,
+        atlas_texture,
+        queue,
+        device,
+        instance,
+        config,
         atlas: ShelfAtlas::new(ATLAS_SIZE, ATLAS_SIZE),
         vertices: Vec::with_capacity(2048),
         indices: Vec::with_capacity(3072),
         fg_vertices: Vec::with_capacity(2048),
         fg_indices: Vec::with_capacity(3072),
-        window,
+        _window: NativeWindowGuard(window),
     })
 }
 
