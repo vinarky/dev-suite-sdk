@@ -30,21 +30,27 @@
 
 ## 2. Baseline Saat Ini (Branch `main`)
 
-Status yang sudah berhasil dibangun dan lulus CI (`49331234331`):
-- `rust-core/shared-abi`: Kontrak `NativeHandle = *mut c_void`.
+Status yang sudah dibangun, di-merge ke `main` (`b5f830a`), dan lulus CI (`49624464902`):
+- `rust-core/shared-abi`: Kontrak `NativeHandle`, `SuiteEventBus`, dan tipe C-ABI lintas crate.
 - `rust-core/editor-core`:
-  - `TextBuffer` berbasis `ropey` (`insert`, `delete`, `undo`, `redo`, `line_column_to_byte_offset`).
-  - `SyntaxHighlighter` berbasis `tree-sitter` + `tree-sitter-json` (`set_source`, `replace` incremental, `highlights`).
-  - 8 unit tests lulus.
-- `rust-core/editor-jni`: Binding JNI dasar (`libeditor.so`) + konversi UTF-8 ↔ UTF-16. 2 unit tests lulus.
-- `android-libs/suite-core` & `editor-view`: `EditorNativeHandle.kt` dan `EditorView.kt` prototipe awal (masih memakai `Canvas.onDraw` dan menyimpan salinan `text` di Kotlin).
-- `terminal-core`, `terminal-jni`, `terminal-view`, `sample-ide`: Masih berupa folder placeholder (`.gitkeep`).
+  - **Zero-grammar core**: `EditorDocument` berbasis `ropey`, `SyntaxHighlighter` berbasis `tree-sitter` dinamis (`tree-sitter-json` hanya di `[dev-dependencies]`, dijaga oleh CI guard), multi-cursor, seleksi, undo/redo, code folding model, auto-indent, find/replace regex, current-line highlight, dan `Theme` JSON.
+- `rust-core/render-core`: Shared GPU renderer (`ANativeWindow` + `wgpu` + `cosmic-text` glyph atlas), rendering editor & terminal, blinking cursor, line numbers (gutter), dan scroll clamping.
+- `rust-core/terminal-core`: PTY manager (`openpty`/`forkpty`), VT100/ANSI parser, grid, scrollback buffer, dan OSC 8 / search / selection state di Rust.
+- `rust-core/lsp-core` & `rust-core/workspace-core`: Fondasi LSP client JSON-RPC, workspace file watcher, crawler `.gitignore`-aware, dan fuzzy matcher (`nucleo`).
+- `rust-core/suite-jni`: Entry point JNI terpadu (`libdevsuite.so`) untuk `EditorView` dan `TerminalView`.
+- `language-packs/builder`: Tooling builder untuk `.so` *dynamic language packs* + `language.toml` + query `.scm`.
+- `android-libs/` (`com.vinarky.devsuite.*`): `suite-core`, `editor-view` (`SurfaceView` + `InputConnection` + hardware keyboard shortcuts), `terminal-view` (`SurfaceView` + `InputConnection`), dan `sample-ide` sebagai *verification harness*.
 
-**Gap Utama yang Harus Diselesaikan:**
-1. `TextBuffer` (`ropey`) di `editor-core` belum terhubung ke `editor-jni` (JNI masih membungkus `SyntaxHighlighter` dengan `String` biasa).
-2. `EditorView.kt` masih menduplikasi teks dan menggambar via `Canvas` Kotlin.
-3. Belum ada `InputConnection` (IME), kursor, seleksi, dan scrolling/fling.
-4. Modul terminal dan `sample-ide` belum diimplementasikan.
+**Gap & Masalah Aktif yang Harus Diselesaikan (Fokus Inti Editor & Terminal SDK):**
+1. **Pewarnaan Sintaks Dinamis Belum Menyala di Perangkat**: Default AGP 8.x `extractNativeLibs="false"` membuat pengecekan file `.so` di `nativeLibraryDir` gagal menemukan language pack, dan query `.scm` yang tidak cocok dengan node grammar membuat `Query::new()` menolak seluruh query tanpa fallback.
+2. **Potensi Glitch Lifecycle, IME, Orientasi, & Resize**:
+   - `GpuSurfaceState::drop()` memanggil `ANativeWindow_release` sebelum `wgpu::Surface` di-drop.
+   - `nativeResizeSurface` belum memanggil `ensure_cursor_visible()` saat IME muncul (`adjustResize`).
+   - Kedipan hitam saat inisialisasi frame pertama `SurfaceView`, resize asinkron di kontainer yang bisa diubah ukurannya, serta hilangnya state saat rotasi layar tanpa retention (`ViewModel`/handle reattach).
+3. **Performa & Fitur UX Native Sentuh yang Belum Lengkap**:
+   - Belum ada *shaped-line cache* di `render-core` (masih re-shape tiap frame).
+   - Belum ada 2 handle seleksi + Magnifier + `ActionMode` sentuh penuh di `EditorView` dan `TerminalView`, belum ada `OverScroller` inertial fling di `TerminalView`, visual soft-wrap nyata di `cosmic-text`, bracket matching highlight, tap gutter folding, dan bundled monospace font.
+   - `sample-ide` tetap dibatasi sebagai *verification harness* saja (fitur level aplikasi seperti *symbol bar* bukan tanggung jawab SDK).
 
 ---
 
@@ -54,21 +60,25 @@ Status yang sudah berhasil dibangun dan lulus CI (`49331234331`):
 dev-suite-sdk/
 ├── docs/
 │   └── ARCHITECTURE_PLAN.md      # Dokumen ini (Single Source of Truth)
+├── language-packs/
+│   └── builder/                  # Builder dynamic Tree-sitter .so packs + .scm queries
 ├── rust-core/
 │   ├── shared-abi/               # Kontrak ringan: NativeHandle, EventBus, command/event enums, C-ABI types
-│   ├── render-core/              # Shared GPU renderer (ANativeWindow + wgpu/GLES + cosmic-text glyph atlas)
-│   ├── editor-core/              # EditorDocument (Rope + Tree-sitter + Cursor/Selection + Viewport)
+│   ├── render-core/              # Shared GPU renderer (ANativeWindow + wgpu + cosmic-text glyph atlas + shaped-line cache)
+│   ├── editor-core/              # EditorDocument (Rope + Zero-grammar Tree-sitter + Cursor/Selection + Viewport)
 │   ├── terminal-core/            # PTY manager + VT100/ANSI parser + Grid + Scrollback
+│   ├── lsp-core/                 # LSP JSON-RPC client (diagnostics, completion, hover, go-to-definition)
+│   ├── workspace-core/           # File watcher, .gitignore crawler, fuzzy finder (nucleo)
 │   └── suite-jni/                # Pintu masuk JNI terpadu (libdevsuite.so) untuk Surface, Input, & Event
-└── android-libs/
+└── android-libs/                 # Namespace: com.vinarky.devsuite.*
     ├── suite-core/               # Thin Kotlin native bridge & lifecycle contracts
-    ├── editor-view/              # SurfaceView + InputConnection (IME) + Touch forwarding
-    ├── terminal-view/            # SurfaceView + Terminal InputConnection (Ctrl/Alt/Esc/Arrows)
-    └── sample-ide/               # Aplikasi Android demo yang menggabungkan Editor + Terminal
+    ├── editor-view/              # SurfaceView/TextureView + InputConnection (IME) + Touch & Handles
+    ├── terminal-view/            # SurfaceView/TextureView + Terminal InputConnection + Touch Selection
+    └── sample-ide/               # Verification harness minimal untuk menguji Editor + Terminal
 ```
 
-> **Keputusan Packaging `.so` (Tegas):**  
-> Target final SDK adalah **satu shared library (`libdevsuite.so`)** melalui crate `suite-jni`. Pada Phase 4, `editor-jni` yang sudah ada boleh dipakai sementara untuk validasi awal `EditorDocument` di `sample-ide`, lalu pada **Phase 5** digabung/berevolusi menjadi `suite-jni` (`libdevsuite.so`) agar `editor-core`, `terminal-core`, dan `render-core` berbagi satu GPU context & font atlas tanpa overhead marshalling.
+> **Keputusan Packaging `.so` & Zero-Grammar (Tegas):**  
+> Target final SDK adalah **satu shared library inti (`libdevsuite.so`)** melalui crate `suite-jni` dengan **`editor-core` nol grammar bawaan**. Seluruh grammar bahasa dikemas sebagai *dynamic language packs* terpisah (`.so` + `language.toml` + `.scm`) agar aplikasi konsumen (Editor LaTeX, Octave, Python, IDE umum, dll.) hanya menyertakan bahasa yang dibutuhkan tanpa membengkakkan ukuran `libdevsuite.so`.
 
 ---
 
@@ -78,7 +88,9 @@ dev-suite-sdk/
    - Android/IME bekerja dalam UTF-16 (`CharSequence`), sedangkan Rust bekerja dalam UTF-8 (`Rope`/`&str`).
    - Semua konversi offset dan *composing region* wajib memvalidasi *surrogate pair* di sisi Kotlin dan *char boundary* di sisi Rust. Jangan pernah melakukan slice byte tanpa validasi.
 2. **`ANativeWindow` & Thread Lifecycle Safety**:
-   - Ketika Android memanggil `surfaceDestroyed`, render thread Rust **wajib** berhenti mengakses `ANativeWindow` secara sinkron sebelum `ANativeWindow_release` dipanggil.
+   - Ketika Android memanggil `surfaceDestroyed`, render thread Rust **wajib** berhenti mengakses `ANativeWindow` secara sinkron dan men-drop `wgpu::Surface` **sebelum** `ANativeWindow_release` dipanggil (`GpuSurfaceState::drop` harus memutus/drop `wgpu::Surface` lebih dulu).
+   - **IME & Resize Cursor Safety**: `nativeResizeSurface` wajib memanggil `ensure_cursor_visible()` ketika editor/terminal sedang fokus agar kemunculan keyboard lunak (`adjustResize`) tidak menyembunyikan baris kursor di balik IME.
+   - **Anti-Glitch Frame Awal & Resize**: Background awal surface sebelum frame `wgpu` pertama siap harus mengikuti warna tema aktif (tanpa kedipan hitam), dan view harus mendukung sinkronisasi resize / opsi `TextureView` untuk kontainer yang dapat diubah ukurannya atau dianimasikan.
    - **Surface Reattach & Session Persistence**: `EditorDocument` dan sesi PTY `terminal-core` harus dapat bertahan melampaui lifecycle `View`/`Activity` (di-hold melalui `ViewModel`/Service) dan bisa di-*reattach* ke `ANativeWindow` baru saat rotasi layar atau pindah tab tanpa memutus shell maupun menghilangkan *undo history*.
    - Tidak boleh ada *panic* menembus batas JNI (`catch_unwind` wajib di setiap entry point JNI).
 3. **Zero-Allocation Hot Path**:
@@ -119,57 +131,88 @@ Agar aturan di dokumen ini tidak sekadar menjadi teks tetapi **dipaksa oleh stru
 
 ### Phase 4 — Konsolidasi `editor-core` & Menghidupkan `sample-ide`
 **Tujuan:** Menyatukan `TextBuffer` + `SyntaxHighlighter` dan memastikan library native berjalan nyata di Android.
-- [ ] Buat `EditorDocument` di `editor-core` yang menyatukan `TextBuffer` (`ropey`), `SyntaxHighlighter` (`tree-sitter`), posisi kursor, dan seleksi teks (hapus penyimpanan `source: String` terpisah di `SyntaxHighlighter` jika memungkinkan atau sinkronkan langsung dari `Rope`).
-- [ ] Sambungkan `EditorDocument` ke layer JNI (`undo`, `redo`, edit berbasis UTF-16/line-col).
-- [ ] Daftarkan `:sample-ide` di `android-libs/settings.gradle.kts` dan buat `MainActivity` minimal untuk menjalankan editor di emulator/perangkat. *(Catatan: `Canvas` di `EditorView.kt` pada tahap ini hanya sementara untuk smoke-test JNI sebelum dihapus total di Phase 5).*
-- [ ] Tambahkan target `x86_64-linux-android` di `.github/workflows/ci.yml` (di samping `arm64-v8a`) agar bisa diuji di emulator x86_64.
-- [ ] Tambahkan automated architecture guard step di CI untuk memastikan batas dependency `Cargo.toml` tidak dilanggar.
+- [x] Buat `EditorDocument` di `editor-core` yang menyatukan `TextBuffer` (`ropey`), `SyntaxHighlighter` (`tree-sitter`), posisi kursor, dan seleksi teks.
+- [x] Sambungkan `EditorDocument` ke layer JNI (`undo`, `redo`, edit berbasis UTF-16/line-col).
+- [x] Daftarkan `:sample-ide` di `android-libs/settings.gradle.kts` dan buat `MainActivity` minimal untuk menjalankan editor di emulator/perangkat.
+- [x] Tambahkan target `x86_64-linux-android` di `.github/workflows/ci.yml` (di samping `arm64-v8a`) agar bisa diuji di emulator x86_64.
+- [x] Tambahkan automated architecture guard step di CI untuk memastikan batas dependency `Cargo.toml` tidak dilanggar.
 - **Definition of Done:** `sample-ide` ter-build menjadi APK, `TextBuffer` (`ropey`) + `undo`/`redo` + Tree-sitter berjalan melalui JNI tanpa error.
 
 ### Phase 5 — `render-core` (Opsi A: Full Rust GPU Rendering) & `EditorView` Interaktif
 **Tujuan:** Menghilangkan rendering `Canvas` Kotlin dan menjadikan editor interaktif setara `sora-editor`.
-- [ ] Buat crate `rust-core/render-core`:
+- [x] Buat crate `rust-core/render-core`:
   - Integrasi `ANativeWindow` dari Android `Surface`.
-  - Setup GPU pipeline (`wgpu` / OpenGL ES) + *text shaping & glyph atlas* (`cosmic-text`).
-  - Dukungan DPI scaling, *scrolling* halus, kursor, highlight seleksi, dan *line numbers* (gutter).
-- [ ] Evolusikan/gabungkan `editor-jni` menjadi `suite-jni` (`libdevsuite.so`) agar `EditorDocument` + `render-core` berjalan dalam satu runtime native.
-- [ ] Refactor `editor-view` (`EditorView.kt`) dari `View.onDraw(Canvas)` menjadi `SurfaceView` tipis yang meneruskan `Surface`, `MotionEvent` (tap, drag, fling), dan `InputConnection` (IME) ke Rust.
-- [ ] Hapus seluruh duplikasi `text: String` dan `highlights: List` di `EditorView.kt`, serta aktifkan CI guard anti-`onDraw` untuk `editor-view`.
-- **Definition of Done:** Mengetik lewat Gboard (termasuk *composing text*, emoji, backspace, enter), scrolling cepat di file besar, dan syntax highlighting berjalan mulus di GPU lewat Rust.
+  - Setup GPU pipeline (`wgpu`) + *text shaping & glyph atlas* (`cosmic-text`).
+  - Dukungan DPI scaling, *scrolling* halus, kursor berkedip, highlight seleksi, sorotan baris aktif, dan *line numbers* (gutter).
+- [x] Evolusikan/gabungkan `editor-jni` menjadi `suite-jni` (`libdevsuite.so`) agar `EditorDocument` + `render-core` berjalan dalam satu runtime native.
+- [x] Refactor `editor-view` (`EditorView.kt`) dari `View.onDraw(Canvas)` menjadi `SurfaceView` tipis yang meneruskan `Surface`, `MotionEvent`, dan `InputConnection` (IME) ke Rust.
+- [x] Hapus seluruh duplikasi `text: String` dan `highlights: List` di `EditorView.kt`, serta aktifkan CI guard anti-`onDraw` untuk `editor-view`.
+- **Definition of Done:** Mengetik lewat Gboard (termasuk *composing text*, emoji, backspace, enter), scrolling cepat di file besar, dan GPU rendering berjalan lewat Rust. *(Catatan: optimasi cache dan polish UX sentuh dilanjutkan di Phase 9).*
 
 ### Phase 6 — Terminal Terintegrasi (`terminal-core` + `terminal-view`) & Komunikasi Native
 **Tujuan:** Membangun terminal emulator berbasis PTY & VT100/ANSI yang berkomunikasi langsung dengan editor di Rust.
-- [ ] Implementasikan `rust-core/terminal-core`:
+- [x] Implementasikan `rust-core/terminal-core`:
   - Manajemen PTY Linux/Android (`openpty` / `forkpty`, spawning `/system/bin/sh`).
-  - Parser VT100/ANSI (`vte` atau pola `alacritty_terminal`) yang memelihara *terminal grid*, warna ANSI 16/256/truecolor, kursor terminal, dan *scrollback buffer*.
-- [ ] Hubungkan `terminal-core` ke `render-core` agar grid terminal dirender oleh GPU pipeline dan font atlas yang sama dengan editor.
-- [ ] Buat `android-libs/terminal-view` (`SurfaceView` + `InputConnection` + tombol bantu seperti `Ctrl`, `Alt`, `Esc`, `Tab`, panah).
-- [ ] Perluas `shared-abi` dengan `SuiteEventBus` / channel native untuk komunikasi langsung `editor-core` ↔ `terminal-core`:
-  - Editor → Terminal: `RunCommand`, `SendSelection`, `SyncWorkingDir`.
-  - Terminal → Editor: `OpenLocation { path, line, col }` (tap stacktrace/error), `NotifyFileChanged`.
-- [ ] Integrasikan `TerminalView` dan `EditorView` dalam satu layout di `sample-ide`.
-- **Definition of Done:** Shell interaktif berjalan di `sample-ide`, output berwarna ter-render via GPU Rust, dan klik error di terminal bisa langsung melompat ke baris terkait di editor.
+  - Parser VT100/ANSI (`vte`) yang memelihara *terminal grid*, warna ANSI 16/256/truecolor, kursor terminal, dan *scrollback buffer*.
+- [x] Hubungkan `terminal-core` ke `render-core` agar grid terminal dirender oleh GPU pipeline dan font atlas yang sama dengan editor.
+- [x] Buat `android-libs/terminal-view` (`SurfaceView` + `InputConnection` + dukungan tombol `Ctrl`, `Alt`, `Esc`, `Tab`, panah).
+- [x] Perluas `shared-abi` dengan `SuiteEventBus` untuk komunikasi langsung `editor-core` ↔ `terminal-core` (`RunCommand`, `SendSelection`, `SyncWorkingDir`, `OpenLocation`, `NotifyFileChanged`).
+- [x] Integrasikan `TerminalView` dan `EditorView` di `sample-ide`.
+- **Definition of Done:** Shell interaktif berjalan di `sample-ide`, output berwarna ter-render via GPU Rust, dan klik error di terminal bisa melompat ke baris terkait di editor.
 
 ### Phase 7 — Multi-Bahasa Dinamis, Optimasi, Pengujian End-to-End, & Rilis `.aar`
 **Tujuan:** Menyiapkan SDK agar siap pakai di produksi dengan arsitektur *dynamic language packs* yang konsisten dan ringan.
-- [ ] Abstraksikan bahasa di `editor-core` melalui `LanguageRegistry` dengan pemuatan dinamis *Tree-sitter language packs* (`.so` via `libloading`/`dlopen` + `language.toml` + *Tree-sitter `.scm` highlight queries*) serta *viewport byte-range query culling*, sehingga bahasa apa pun (HTML, CSS, JS/TS, Rust, Python, Java, LaTeX, MATLAB/Octave, R, dll.) dapat dimuat secara *lazy* tanpa membengkakkan `libdevsuite.so`.
-- [ ] Optimalkan *frame pacing*, *glyph cache eviction*, dan konsumsi baterai/memori di Android.
-- [ ] Tambahkan unit test Kotlin/JVM dan *Android instrumentation test* di `sample-ide` untuk menguji `InputConnection`, JNI safety, dan terminal PTY.
-- [ ] Siapkan konfigurasi `maven-publish` dan build multi-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) untuk distribusi `.aar`.
+- [x] Abstraksikan bahasa di `editor-core` (zero-grammar core) melalui `LanguageRegistry` dengan pemuatan dinamis *Tree-sitter language packs* (`.so` via `libloading`/`dlopen` + `language.toml` + `.scm`) serta *viewport byte-range query culling*. *(Perbaikan loading `dlopen` di Android AGP 8.x & validasi `.scm` dituntaskan di Phase 9 Batch 0).*
+- [ ] Optimalkan *frame pacing*, *glyph cache eviction*, *shaped-line cache*, dan konsumsi baterai/memori di Android *(dilanjutkan di Phase 9 Batch 1)*.
+- [x] Tambahkan unit test Kotlin/JVM dan *Android instrumentation test* di `sample-ide`.
+- [x] Siapkan konfigurasi `maven-publish` dan build multi-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) untuk distribusi `.aar`.
 - **Definition of Done:** Seluruh test Rust + Android lulus di CI, artefak `.aar` siap dipublikasikan.
 
 ### Phase 8 — Zed-Grade IDE Maturity (LSP, Structural Editing, Workspace, & Themes)
 **Tujuan:** Mengangkat kapabilitas editor dan terminal dari level komponen SDK menjadi pengalaman IDE matang setara Zed di desktop—tetap 100% digerakkan oleh Rust.
-- [ ] **LSP Client di Rust**:
-  - Tambahkan modul/crate LSP client (JSON-RPC async via `stdio`/socket) untuk server bahasa lokal (`rust-analyzer`, `clangd`, `pyright`, dll.).
-  - Tampilkan *diagnostics* (underline error/warning), data *autocomplete*, *hover info*, dan *go-to-definition* langsung di `editor-core` + `render-core`.
-- [ ] **Tree-sitter Structural Editing & Multi-Cursor**:
-  - Implementasikan *code folding*, *bracket matching*, *auto-indent* berbasis AST, *sticky scroll/breadcrumbs*, *multi-cursor*, serta *Find & Replace* cepat (`regex`).
-- [ ] **Workspace Indexer, File Watcher, & Fuzzy Finder**:
-  - Tambahkan file watcher (`notify`/`inotify`) + crawler `.gitignore`-aware (`ignore`) + fuzzy matcher cepat (`nucleo`) untuk *Quick Open* file, *Search in Project*, dan auto-sync saat terminal mengubah file.
-- [ ] **Unified Theme Schema & Command Palette**:
-  - Satu skema tema (JSON) untuk token Tree-sitter, UI gutter/selection, dan palet ANSI 16/256/truecolor terminal.
-  - *Command Palette* & *Keymap Engine* di Rust untuk mendukung keyboard fisik maupun *quick actions* layar sentuh.
-- [ ] **Terminal Maturity**:
-  - *Search in scrollback*, seleksi teks & copy/paste di grid terminal, dukungan *OSC 8 hyperlinks*, serta *multi-tab / split pane* dengan *session persistence*.
-- **Definition of Done:** Fitur LSP, structural editing, pencarian lintas proyek, tema terpadu, dan terminal multi-tab berjalan stabil dengan arsitektur Rust-first tanpa bottleneck di Kotlin.
+- [x] **LSP Client di Rust (`lsp-core`)**: Fondasi JSON-RPC async client, diagnostics, autocomplete, hover info, dan go-to-definition di `editor-core` + `suite-jni`. *(Hook tooltip/klik UI di `EditorView` dituntaskan di Phase 9 Batch 3).*
+- [x] **Tree-sitter Structural Editing & Multi-Cursor (`editor-core`)**: Code folding model, bracket matching model, auto-indent, multi-cursor, serta Find & Replace (`regex`). *(Visualisasi & interaksi sentuh dituntaskan di Phase 9 Batch 1 & 3).*
+- [x] **Workspace Indexer, File Watcher, & Fuzzy Finder (`workspace-core`)**: File watcher, crawler `.gitignore`-aware, dan fuzzy matcher (`nucleo`).
+- [x] **Unified Theme Schema & Keymap**: Skema tema JSON terpadu untuk token Tree-sitter, UI gutter/selection, dan palet ANSI terminal, serta keymap hardware keyboard.
+- [x] **Terminal Maturity (`terminal-core`)**: Search in scrollback, state seleksi teks, dan parser OSC 8 hyperlinks di Rust. *(Interaksi sentuh, fling, & ActionMode di `TerminalView` dituntaskan di Phase 9 Batch 2).*
+
+---
+
+### Phase 9 — Stabilisasi, UX Native Android, & Optimasi SDK (Batch 0–3)
+**Tujuan:** Menyelesaikan bug kritis di perangkat nyata (pewarnaan sintaks, lifecycle `Surface`/`ANativeWindow`, IME/resize/orientasi) dan mematangkan UX sentuh & performa `EditorView` serta `TerminalView` agar terasa 100% native di Android, tanpa menambahkan fitur level aplikasi (`sample-ide` hanya sebagai verification harness).
+
+#### Batch 0 — Stabilisasi Segera (Bug Kritis)
+- [ ] **Perbaiki Loading `.so` Language Pack di Android (`dlopen`)**: Panggil `dlopen("libtree_sitter_<lang>.so")` langsung (tanpa memblokir diri pada `File(nativeLibraryDir, ...).exists()` saat `extractNativeLibs="false"` pada AGP 8.x), atau pastikan resolusi path `.so` kompatibel baik untuk `extractNativeLibs="false"` maupun `"true"`.
+- [ ] **Validasi Query `.scm` Language Packs di CI**: Tambahkan test/validator di `language-packs/builder` & CI untuk memverifikasi setiap `highlights.scm` terhadap grammar `.so`-nya sehingga `tree_sitter::Query::new()` tidak pernah gagal diam-diam akibat node yang tidak ada.
+- [ ] **Perbaiki Urutan Drop `GpuSurfaceState` (`render-core`)**: Pastikan `wgpu::Surface` di-drop **lebih dulu** sebelum memanggil `ANativeWindow_release()` agar tidak terjadi *use-after-release* atau crash driver Vulkan/GLES saat rotasi layar / `surfaceDestroyed`.
+- [ ] **Sinkronisasi Scroll Kursor saat Resize / IME Muncul (`suite-jni`)**: Panggil `ensure_cursor_visible()` di dalam `nativeResizeSurface` ketika editor atau terminal sedang aktif/fokus, sehingga keyboard lunak (`adjustResize`) tidak pernah menutupi baris kursor yang sedang diketik.
+
+#### Batch 1 — UX Inti Editor, Anti-Glitch Resize, & Performa Visual
+- [ ] **Shaped-Line Cache (`render-core`)**: Cache hasil *shaping* `cosmic-text` per baris (di-invalidate hanya saat isi baris, tema, atau lebar wrapping berubah) agar kedipan kursor dan scrolling mencapai 60/120 FPS dengan konsumsi baterai minimal.
+- [ ] **Anti-Glitch Resize & Frame Pertama (`editor-view`, `terminal-view`, `render-core`)**:
+  - Samakan warna latar awal `SurfaceView`/kontainer dengan warna background tema aktif agar tidak berkedip hitam sebelum frame `wgpu` pertama selesai.
+  - Sinkronkan ukuran buffer & trigger render instan pada `surfaceChanged`, serta sediakan opsi mode `TextureView` bagi aplikasi host yang menaruh editor/terminal di dalam kontainer yang dapat diubah ukurannya secara dinamis (*split pane* / animasi resize).
+- [ ] **Bracket Pair Highlighting (`editor-core` + `render-core`)**: Sorot pasangan kurung `()`, `{}`, `[]` yang cocok di dekat kursor secara real-time pada GPU renderer.
+- [ ] **Code Folding Penuh & Tap Gutter (`editor-core` + `render-core` + `suite-jni` + `editor-view`)**:
+  - Saring & sembunyikan baris-baris di dalam rentang `folded_lines` pada `build_render_frame`, lengkapi dengan pemetaan baris visual ↔ baris dokumen (untuk scroll, hit-testing tap, dan kursor) serta indikator lipatan (`...`) di ujung baris header.
+  - Ketuk area gutter (`x < gutter_width`) pada baris yang memiliki fold region di `EditorView` untuk langsung memanggil `toggleFoldAtLine` (`v` ↔ `>`).
+  - Tambahkan fallback deteksi fold berbasis indentasi / kurung `{}` jika grammar AST belum dimuat, serta API custom fold range (`addFoldRange` / `clearCustomFolds`) untuk aplikasi host.
+- [ ] **Visual Soft-Wrap Nyata (`render-core`)**: Hubungkan flag `softWrap` ke *line wrapping* `cosmic-text` serta pemetaan koordinat layar ↔ baris/kolom (hit-testing & posisi kursor) agar teks terbungkus rapi di layar sempit.
+- [ ] **Selection Handles & Android Magnifier (`editor-view`)**: Tambahkan 2 handle seleksi yang dapat diseret menggunakan koordinat presisi dari `nativeGetSelectionCoords()`, disertai kaca pembesar native Android (`Magnifier`) saat jari menggeser handle/kursor.
+- [ ] **Polish Native `EditorView`**: Tambahkan *haptic feedback* saat long-press memilih kata dan set `IMPORTANT_FOR_AUTOFILL_NO` agar popup autofill Android tidak mengganggu pengetikan kode.
+
+#### Batch 2 — UX Sentuh Terminal & Konsistensi Font
+- [ ] **Terminal Touch Selection & Floating `ActionMode` (`terminal-view`)**: Long-press/drag untuk memilih teks di grid terminal dan tampilkan menu native Android (`Copy` / `Paste`) berbasis `extract_text` dan `ClipboardManager`.
+- [ ] **Inertial Fling Scroll (`terminal-view`)**: Tambahkan `OverScroller` di `TerminalView` agar gulir *scrollback buffer* terasa halus dan memiliki inersia alami layaknya `RecyclerView`/editor.
+- [ ] **Scrollbar Terminal & Tap Hyperlink OSC 8 (`terminal-view` + `render-core`)**: Render indikator scrollbar saat scrollback aktif dan teruskan tap pada hyperlink OSC 8 ke callback Kotlin (`onHyperlinkClick`).
+- [ ] **Bundled Monospace Font (`render-core` + `suite-core`)**: Sertakan font monospace standar (mis. JetBrains Mono) dan muat lewat `AssetManager` ke `cosmic-text` `FontSystem` agar rendering box-drawing, glyph kode, dan metrik kolom identik di seluruh perangkat Android.
+- [ ] **Polish Native `TerminalView`**: Tambahkan *haptic feedback* pada seleksi/aksi sentuh dan set `IMPORTANT_FOR_AUTOFILL_NO`.
+
+#### Batch 3 — Polish Lanjutan & Ketahanan Lifecycle
+- [ ] **Sticky Scroll Header (`editor-core` + `render-core`)**: Tampilkan baris deklarasi blok/fungsi yang sedang membungkus viewport di bagian atas layar secara *pinned*.
+- [ ] **Non-Printable Characters Toggle (`editor-core` + `render-core`)**: Opsi untuk menampilkan simbol whitespace (`·` untuk spasi, `→` untuk tab, `↵` untuk newline).
+- [ ] **LSP Diagnostics Tooltip & Go-to-Definition Hook (`editor-view` + `lsp-core`)**: Tap/hover pada garis bawah diagnostik menampilkan popup pesan error/warning, dan gestur khusus memicu callback *go-to-definition*.
+- [ ] **Dirty Flag & Ketahanan Lifecycle Rotasi (`suite-core`, `editor-view`, `terminal-view`)**: Ekspos `isModified` (`dirty flag`) untuk aplikasi host, dan pastikan handle `EditorDocument` maupun sesi PTY `TerminalSession` dapat di-*retain* (mis. via `ViewModel`) dan di-*reattach* mulus ke `Surface` baru tanpa hilang state saat rotasi layar atau perubahan konfigurasi.
+- [ ] **System Light/Dark Theme Hook (`suite-core`)**: Helper sinkronisasi otomatis dengan `UI_MODE_NIGHT_MASK` sistem Android.
+
+- **Definition of Done Phase 9:** Syntax highlighting dinamis menyala untuk semua language pack terpasang, zero crash saat rotasi/`surfaceDestroyed`, kursor selalu terlihat saat IME muncul, zero kedipan hitam pada resize/startup, dan interaksi sentuh (`EditorView` & `TerminalView`) terasa mulus serta responsif setara komponen native Android di perangkat asli.
