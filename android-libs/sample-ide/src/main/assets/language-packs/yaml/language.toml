@@ -1,0 +1,4 @@
+﻿name = "yaml"
+library = "libtree_sitter_yaml.so"
+symbol = "tree_sitter_yaml"
+

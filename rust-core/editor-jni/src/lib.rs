@@ -229,12 +229,9 @@ mod tests {
     }
 
     #[test]
-    fn produces_utf16_highlight_triplets_and_supports_undo_redo() {
+    fn supports_utf16_edits_and_undo_redo() {
         let mut doc = EditorDocument::from_text(r#"{"e":"🦀","n":7}"#).unwrap();
-        assert_eq!(
-            doc.highlight_utf16_triplets(),
-            Some(vec![1, 4, 1, 5, 9, 2, 10, 13, 1, 14, 15, 3])
-        );
+        assert_eq!(doc.highlight_utf16_triplets(), Some(vec![]));
         doc.replace_utf16(14, 15, "99").unwrap();
         assert_eq!(doc.text(), r#"{"e":"🦀","n":99}"#);
         assert!(doc.undo().unwrap());

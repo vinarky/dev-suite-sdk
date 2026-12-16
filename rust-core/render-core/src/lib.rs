@@ -111,6 +111,15 @@ impl ShelfAtlas {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SelectionCoords {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub end_x: f32,
+    pub end_y: f32,
+    pub active: bool,
+}
+
 enum RenderCommand {
     AttachAndroidWindow {
         window: AndroidWindowPtr,
@@ -122,6 +131,7 @@ enum RenderCommand {
         height: u32,
     },
     SetFocused(bool),
+    LoadFont(Vec<u8>),
     Render(RenderFrame),
     DetachSurface(Arc<(Mutex<bool>, Condvar)>),
     Shutdown(Arc<(Mutex<bool>, Condvar)>),
@@ -129,20 +139,35 @@ enum RenderCommand {
 
 pub struct RenderEngine {
     sender: Sender<RenderCommand>,
+    selection_coords: Arc<Mutex<SelectionCoords>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl RenderEngine {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::channel();
+        let selection_coords = Arc::new(Mutex::new(SelectionCoords::default()));
+        let sel_clone = Arc::clone(&selection_coords);
         let thread = thread::Builder::new()
             .name("devsuite-render".to_owned())
-            .spawn(move || render_loop(receiver))
+            .spawn(move || render_loop(receiver, sel_clone))
             .expect("failed to spawn render thread");
         Self {
             sender,
+            selection_coords,
             thread: Some(thread),
         }
+    }
+
+    pub fn load_font_bytes(&self, bytes: Vec<u8>) {
+        let _ = self.sender.send(RenderCommand::LoadFont(bytes));
+    }
+
+    pub fn selection_coords(&self) -> SelectionCoords {
+        *self
+            .selection_coords
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn attach_android_window(&self, window: AndroidWindowPtr, width: u32, height: u32) {
@@ -271,7 +296,10 @@ fn create_font_system() -> FontSystem {
     font_system
 }
 
-fn render_loop(receiver: Receiver<RenderCommand>) {
+fn render_loop(
+    receiver: Receiver<RenderCommand>,
+    selection_coords: Arc<Mutex<SelectionCoords>>,
+) {
     const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
     let mut font_system = create_font_system();
@@ -327,6 +355,10 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
                     last_blink = Instant::now();
                     should_draw = true;
                 }
+                RenderCommand::LoadFont(bytes) => {
+                    font_system.db_mut().load_font_data(bytes);
+                    should_draw = true;
+                }
                 RenderCommand::Render(frame) => {
                     latest_frame = Some(frame);
                     cursor_visible = is_focused;
@@ -357,13 +389,16 @@ fn render_loop(receiver: Receiver<RenderCommand>) {
 
         if should_draw {
             if let (Some(state), Some(frame)) = (gpu.as_mut(), latest_frame.as_ref()) {
-                draw_frame(
+                let coords = draw_frame(
                     state,
                     &mut font_system,
                     &mut swash_cache,
                     frame,
                     cursor_visible,
                 );
+                *selection_coords
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = coords;
             }
         }
     }
@@ -672,14 +707,15 @@ fn draw_frame(
     swash_cache: &mut SwashCache,
     frame: &RenderFrame,
     cursor_visible: bool,
-) {
+) -> SelectionCoords {
+    let mut sel_coords = SelectionCoords::default();
     let output = match state.surface.get_current_texture() {
         Ok(tex) => tex,
         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
             state.surface.configure(&state.device, &state.config);
-            return;
+            return sel_coords;
         }
-        Err(_) => return,
+        Err(_) => return sel_coords,
     };
 
     let screen_w = state.config.width as f32;
@@ -751,6 +787,23 @@ fn draw_frame(
                 frame.font_size * 0.4,
                 y_top,
             );
+            if let Some(fold) = frame.folds.iter().find(|f| f.line == line_idx) {
+                let marker = if fold.is_folded { ">" } else { "v" };
+                draw_text_run(
+                    state,
+                    font_system,
+                    swash_cache,
+                    &mut gutter_fg_vertices,
+                    &mut gutter_fg_indices,
+                    marker,
+                    metrics,
+                    attrs,
+                    &[],
+                    frame.gutter_text,
+                    (frame.gutter_width - frame.font_size * 0.7).max(0.0),
+                    y_top,
+                );
+            }
         }
     }
 
@@ -804,18 +857,25 @@ fn draw_frame(
         if let Some((sel_start_line, sel_start_col, sel_end_line, sel_end_col)) = frame.selection {
             if line_idx >= sel_start_line && line_idx <= sel_end_line {
                 let x_start = if line_idx == sel_start_line {
-                    byte_x_map
+                    let sx = byte_x_map
                         .get(&sel_start_col.min(line.text.len()))
                         .copied()
-                        .unwrap_or(line_end_x)
+                        .unwrap_or(line_end_x);
+                    sel_coords.start_x = sx;
+                    sel_coords.start_y = y_top + frame.line_height;
+                    sel_coords.active = true;
+                    sx
                 } else {
                     text_origin_x
                 };
                 let x_end = if line_idx == sel_end_line {
-                    byte_x_map
+                    let ex = byte_x_map
                         .get(&sel_end_col.min(line.text.len()))
                         .copied()
-                        .unwrap_or(line_end_x)
+                        .unwrap_or(line_end_x);
+                    sel_coords.end_x = ex;
+                    sel_coords.end_y = y_top + frame.line_height;
+                    ex
                 } else {
                     (line_end_x + frame.font_size * 0.5).max(text_origin_x + frame.font_size * 0.5)
                 };
@@ -841,6 +901,58 @@ fn draw_frame(
             }
         }
 
+        // Indent guides
+        if has_gutter && frame.show_indent_guides && frame.indent_width > 0 {
+            let leading_spaces = line.text.bytes().take_while(|&b| b == b' ').count();
+            let space_w = frame.font_size * 0.6;
+            let mut indent_col = frame.indent_width;
+            while indent_col <= leading_spaces {
+                let gx = text_origin_x + (indent_col as f32) * space_w;
+                push_quad(
+                    &mut vertices,
+                    &mut indices,
+                    gx,
+                    y_top,
+                    1.0,
+                    frame.line_height,
+                    [0.0, 0.0],
+                    [0.0, 0.0],
+                    [0.35, 0.39, 0.46, 0.35],
+                    MODE_SOLID,
+                );
+                indent_col += frame.indent_width;
+            }
+        }
+
+        // Diagnostic underlines
+        for diag in frame.diagnostics.iter().filter(|d| d.line == line_idx) {
+            let sx = byte_x_map
+                .get(&diag.start_col_byte.min(line.text.len()))
+                .copied()
+                .unwrap_or(text_origin_x);
+            let ex = byte_x_map
+                .get(&diag.end_col_byte.min(line.text.len()))
+                .copied()
+                .unwrap_or(sx + frame.font_size * 0.6);
+            let color = if diag.is_error {
+                [0.90, 0.32, 0.35, 1.0]
+            } else {
+                [0.90, 0.72, 0.30, 1.0]
+            };
+            push_quad(
+                &mut vertices,
+                &mut indices,
+                sx,
+                y_top + frame.line_height - 3.0,
+                (ex - sx).max(frame.font_size * 0.5),
+                2.5,
+                [0.0, 0.0],
+                [0.0, 0.0],
+                color,
+                MODE_SOLID,
+            );
+        }
+
         if cursor_visible && frame.cursor_line == Some(line_idx) {
             let caret_x = if frame.cursor_byte_in_line == 0 {
                 text_origin_x
@@ -863,6 +975,26 @@ fn draw_frame(
                 MODE_SOLID,
             );
         }
+    }
+
+    // Vertical scrollbar thumb
+    let total_content_h = (frame.total_lines as f32) * frame.line_height;
+    if total_content_h > screen_h && screen_h > 0.0 {
+        let thumb_h = ((screen_h / total_content_h) * screen_h).max(24.0);
+        let max_scroll = (total_content_h - screen_h).max(1.0);
+        let thumb_y = (frame.scroll_y / max_scroll) * (screen_h - thumb_h);
+        push_quad(
+            &mut vertices,
+            &mut indices,
+            (screen_w - 8.0).max(0.0),
+            thumb_y,
+            6.0,
+            thumb_h,
+            [0.0, 0.0],
+            [0.0, 0.0],
+            [0.55, 0.60, 0.68, 0.45],
+            MODE_SOLID,
+        );
     }
 
     let fg_base = vertices.len() as u32;
@@ -947,6 +1079,45 @@ fn draw_frame(
     state.indices = indices;
     state.fg_vertices = fg_vertices;
     state.fg_indices = fg_indices;
+    sel_coords
+}
+
+pub fn hit_test_line_byte_col(
+    text: &str,
+    font_size: f32,
+    line_height: f32,
+    rel_x: f32,
+) -> usize {
+    if text.is_empty() || rel_x <= 0.0 {
+        return 0;
+    }
+    let mut font_system = create_font_system();
+    let metrics = Metrics::new(font_size.max(8.0), line_height.max(10.0));
+    let mut buffer = Buffer::new(&mut font_system, metrics);
+    buffer.set_size(&mut font_system, None, None);
+    buffer.set_text(
+        &mut font_system,
+        text,
+        Attrs::new().family(Family::Monospace),
+        Shaping::Advanced,
+    );
+    buffer.shape_until_scroll(&mut font_system, false);
+
+    if let Some(run) = buffer.layout_runs().next() {
+        for glyph in run.glyphs {
+            let mid = glyph.x + glyph.w * 0.5;
+            if rel_x < mid {
+                return glyph.start;
+            }
+        }
+        return text.len();
+    }
+    let approx = ((rel_x / (font_size * 0.6)).round() as usize).min(text.len());
+    let mut clamped = approx;
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    clamped
 }
 
 #[allow(clippy::too_many_arguments)]

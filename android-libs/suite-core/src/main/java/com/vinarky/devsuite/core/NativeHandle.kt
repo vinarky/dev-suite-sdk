@@ -56,6 +56,76 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun createTab(text: String = "", languageName: String = "plaintext"): Int {
+        val handle = pointer
+        return if (handle == 0L) 0 else nativeCreateTab(handle, text, languageName)
+    }
+
+    @Synchronized
+    fun switchTab(tabId: Int): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeSwitchTab(handle, tabId)
+    }
+
+    @Synchronized
+    fun closeTab(tabId: Int): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeCloseTab(handle, tabId)
+    }
+
+    @Synchronized
+    fun setFontScale(scale: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSetFontScale(handle, scale)
+        }
+    }
+
+    @Synchronized
+    fun setSoftWrap(enabled: Boolean) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSetSoftWrap(handle, enabled)
+        }
+    }
+
+    @Synchronized
+    fun toggleFoldAtLine(line: Int): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeToggleFoldAtLine(handle, line)
+    }
+
+    @Synchronized
+    fun getSelectionCoords(): FloatArray {
+        val handle = pointer
+        return if (handle == 0L) floatArrayOf(0f, 0f, 0f, 0f, 0f) else nativeGetSelectionCoords(handle)
+    }
+
+    @Synchronized
+    fun getCompletions(prefix: String): List<String> {
+        val handle = pointer
+        if (handle == 0L) return emptyList()
+        val raw = nativeGetCompletions(handle, prefix).orEmpty()
+        return if (raw.isEmpty()) emptyList() else raw.split('\n').filter { it.isNotEmpty() }
+    }
+
+    @Synchronized
+    fun setDiagnostic(line: Int, startCol: Int, endCol: Int, isError: Boolean) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeSetDiagnostic(handle, line, startCol, endCol, isError)
+        }
+    }
+
+    @Synchronized
+    fun clearDiagnostics() {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeClearDiagnostics(handle)
+        }
+    }
+
+    @Synchronized
     fun setFocused(focused: Boolean) {
         val handle = pointer
         if (handle != 0L) {
@@ -248,6 +318,22 @@ class EditorNativeHandle private constructor() : NativeHandle {
     )
     private external fun nativeResizeSurface(pointer: Long, width: Int, height: Int)
     private external fun nativeDetachSurface(pointer: Long)
+    private external fun nativeCreateTab(pointer: Long, text: String, languageName: String): Int
+    private external fun nativeSwitchTab(pointer: Long, tabId: Int): Boolean
+    private external fun nativeCloseTab(pointer: Long, tabId: Int): Boolean
+    private external fun nativeSetFontScale(pointer: Long, scale: Float)
+    private external fun nativeSetSoftWrap(pointer: Long, enabled: Boolean)
+    private external fun nativeToggleFoldAtLine(pointer: Long, line: Int): Boolean
+    private external fun nativeGetSelectionCoords(pointer: Long): FloatArray
+    private external fun nativeGetCompletions(pointer: Long, prefix: String): String?
+    private external fun nativeSetDiagnostic(
+        pointer: Long,
+        line: Int,
+        startCol: Int,
+        endCol: Int,
+        isError: Boolean,
+    )
+    private external fun nativeClearDiagnostics(pointer: Long)
     private external fun nativeSetFocused(pointer: Long, focused: Boolean)
     private external fun nativeSetTheme(pointer: Long, themeName: String): Boolean
     private external fun nativeSetThemeJson(pointer: Long, json: String): Boolean

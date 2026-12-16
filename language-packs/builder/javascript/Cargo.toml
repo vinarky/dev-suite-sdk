@@ -1,0 +1,11 @@
+﻿[package]
+name = "pack-javascript"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tree_sitter_javascript"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter-javascript = "0.23.1"

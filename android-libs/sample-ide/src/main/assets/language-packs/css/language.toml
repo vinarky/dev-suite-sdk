@@ -1,0 +1,4 @@
+﻿name = "css"
+library = "libtree_sitter_css.so"
+symbol = "tree_sitter_css"
+

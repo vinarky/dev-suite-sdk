@@ -1,4 +1,6 @@
 /rust-core/target/
+/language-packs/builder/target/
 /android-libs/.gradle/
 /android-libs/build/
 /android-libs/*/build/
+/android-libs/sample-ide/src/main/jniLibs/

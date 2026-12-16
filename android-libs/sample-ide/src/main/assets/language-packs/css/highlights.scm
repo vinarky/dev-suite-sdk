@@ -1,0 +1,9 @@
+﻿(comment) @comment
+(tag_name) @keyword
+(class_name) @type
+(id_name) @function
+(property_name) @property
+(string_value) @string
+(color_value) @constant
+(integer_value) @number
+(float_value) @number

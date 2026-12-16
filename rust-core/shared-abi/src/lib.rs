@@ -75,6 +75,20 @@ pub struct StyledSpan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticSpan {
+    pub line: usize,
+    pub start_col_byte: usize,
+    pub end_col_byte: usize,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldIndicator {
+    pub line: usize,
+    pub is_folded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderLine {
     pub line_number: usize,
     pub text: String,
@@ -94,6 +108,11 @@ pub struct RenderFrame {
     pub line_height: f32,
     pub font_size: f32,
     pub gutter_width: f32,
+    pub indent_width: usize,
+    pub show_indent_guides: bool,
+    pub soft_wrap: bool,
+    pub diagnostics: Vec<DiagnosticSpan>,
+    pub folds: Vec<FoldIndicator>,
     pub background: RgbaColor,
     pub gutter_background: RgbaColor,
     pub gutter_text: RgbaColor,
@@ -118,6 +137,11 @@ impl Default for RenderFrame {
             line_height: 44.0,
             font_size: 32.0,
             gutter_width: 96.0,
+            indent_width: 2,
+            show_indent_guides: true,
+            soft_wrap: false,
+            diagnostics: Vec::new(),
+            folds: Vec::new(),
             background: theme.background,
             gutter_background: theme.gutter_background,
             gutter_text: theme.gutter_text,

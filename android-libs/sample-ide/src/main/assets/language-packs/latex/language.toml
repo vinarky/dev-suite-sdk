@@ -1,0 +1,4 @@
+﻿name = "latex"
+library = "libtree_sitter_latex.so"
+symbol = "tree_sitter_latex"
+

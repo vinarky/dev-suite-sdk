@@ -39,6 +39,10 @@ jobs:
             echo "Architecture violation: shared-abi must remain free of heavy dependencies"
             exit 1
           fi
+          if sed -n '/^\[dependencies\]/,/^\[/p' rust-core/editor-core/Cargo.toml | grep -E '^[[:space:]]*tree-sitter-'; then
+            echo "Architecture violation: editor-core must have zero built-in grammars in [dependencies]"
+            exit 1
+          fi
           if grep -rnE 'override fun onDraw\(|var text:[[:space:]]*String' android-libs/editor-view/src android-libs/terminal-view/src; then
             echo "Architecture violation: editor-view and terminal-view must use SurfaceView + Rust GPU rendering without Kotlin text duplication"
             exit 1
@@ -79,6 +83,11 @@ jobs:
         if: steps.detect.outputs.has_rust == 'true'
         working-directory: rust-core
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-libs/suite-core/build/generated/jniLibs build -p suite-jni --release
+
+      - name: Build dynamic language packs for sample-ide
+        if: steps.detect.outputs.has_rust == 'true'
+        working-directory: language-packs/builder
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../../android-libs/sample-ide/src/main/jniLibs build --workspace --release
 
       - name: Set up Java 17
         if: steps.detect.outputs.has_android == 'true'

@@ -1,0 +1,4 @@
+﻿name = "rust"
+library = "libtree_sitter_rust.so"
+symbol = "tree_sitter_rust"
+

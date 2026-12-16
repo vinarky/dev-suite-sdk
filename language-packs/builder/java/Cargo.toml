@@ -1,0 +1,11 @@
+﻿[package]
+name = "pack-java"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tree_sitter_java"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter-java = "0.23.5"

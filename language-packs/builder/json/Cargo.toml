@@ -1,0 +1,11 @@
+﻿[package]
+name = "pack-json"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tree_sitter_json"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter-json = "0.24.8"
