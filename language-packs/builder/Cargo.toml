@@ -10,6 +10,7 @@ members = [
     "javascript",
     "bash",
     "r",
+    "validator",
 ]
 resolver = "2"
 

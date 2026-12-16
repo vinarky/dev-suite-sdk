@@ -84,6 +84,11 @@ jobs:
         working-directory: rust-core
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-libs/suite-core/build/generated/jniLibs build -p suite-jni --release
 
+      - name: Validate language pack highlight queries (.scm)
+        if: steps.detect.outputs.has_rust == 'true'
+        working-directory: language-packs/builder
+        run: cargo test -p language-pack-validator
+
       - name: Build dynamic language packs for sample-ide
         if: steps.detect.outputs.has_rust == 'true'
         working-directory: language-packs/builder

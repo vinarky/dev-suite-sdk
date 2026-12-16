@@ -28,6 +28,7 @@ struct EditorSession {
     viewport_height: f32,
     density: f32,
     font_scale: f32,
+    is_focused: bool,
 }
 
 impl EditorSession {
@@ -43,6 +44,7 @@ impl EditorSession {
             viewport_height: 1920.0,
             density: 2.0,
             font_scale: 1.0,
+            is_focused: false,
         })
     }
 
@@ -250,7 +252,11 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeR
             let h = height.max(1);
             session.viewport_width = w as f32;
             session.viewport_height = h as f32;
-            session.clamp_scroll();
+            if session.is_focused {
+                session.ensure_cursor_visible();
+            } else {
+                session.clamp_scroll();
+            }
             session.renderer.resize(w as u32, h as u32);
             session.render_now();
         });
@@ -563,7 +569,9 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         with_session(pointer, |session| {
-            session.renderer.set_focused(focused == JNI_TRUE);
+            let is_focused = focused == JNI_TRUE;
+            session.is_focused = is_focused;
+            session.renderer.set_focused(is_focused);
         });
     }));
 }

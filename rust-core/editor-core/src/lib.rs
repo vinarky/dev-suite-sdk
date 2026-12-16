@@ -333,8 +333,17 @@ impl LanguageRegistry {
             spec.symbol_name.trim().to_owned()
         };
 
-        let library = unsafe { Library::new(&spec.so_path) }
-            .map_err(|_| SyntaxError::LanguageUnavailable)?;
+        let library = unsafe {
+            Library::new(&spec.so_path).or_else(|err| {
+                if let Some(file_name) = spec.so_path.file_name() {
+                    if Path::new(file_name) != spec.so_path.as_path() {
+                        return Library::new(file_name);
+                    }
+                }
+                Err(err)
+            })
+        }
+        .map_err(|_| SyntaxError::LanguageUnavailable)?;
         let language = unsafe {
             let func = library
                 .get::<unsafe extern "C" fn() -> *const tree_sitter::ffi::TSLanguage>(
@@ -385,7 +394,12 @@ impl LanguageRegistry {
         if name.is_empty() || library_rel.is_empty() {
             return Err(SyntaxError::LanguageUnavailable);
         }
-        let so_path = dir.join(library_rel);
+        let candidate_path = dir.join(&library_rel);
+        let so_path = if candidate_path.exists() {
+            candidate_path
+        } else {
+            PathBuf::from(&library_rel)
+        };
         self.load_dynamic(LanguageSpec {
             name: name.clone(),
             so_path,
