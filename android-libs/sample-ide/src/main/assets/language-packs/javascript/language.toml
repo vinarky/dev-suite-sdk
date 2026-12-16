@@ -1,4 +1,4 @@
-﻿name = "javascript"
+name = "javascript"
 library = "libtree_sitter_javascript.so"
 symbol = "tree_sitter_javascript"
 

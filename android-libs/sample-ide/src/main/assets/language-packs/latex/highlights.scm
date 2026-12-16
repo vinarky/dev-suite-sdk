@@ -1,4 +1,4 @@
-﻿(line_comment) @comment
+(line_comment) @comment
 (command_name) @keyword
 (math_environment) @string
 (inline_formula) @string

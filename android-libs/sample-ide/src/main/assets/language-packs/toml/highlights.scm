@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (bare_key) @property
 (quoted_key) @property
 (string) @string

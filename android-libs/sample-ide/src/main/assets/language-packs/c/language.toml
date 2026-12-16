@@ -1,4 +1,4 @@
-﻿name = "c"
+name = "c"
 library = "libtree_sitter_c.so"
 symbol = "tree_sitter_c"
 

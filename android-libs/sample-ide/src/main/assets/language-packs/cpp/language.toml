@@ -1,4 +1,4 @@
-﻿name = "cpp"
+name = "cpp"
 library = "libtree_sitter_cpp.so"
 symbol = "tree_sitter_cpp"
 

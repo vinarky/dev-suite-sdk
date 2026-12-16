@@ -317,7 +317,7 @@ impl LanguageRegistry {
             RegisteredLanguage {
                 _library: None,
                 language,
-                highlights_scm: highlights_scm.to_owned(),
+                highlights_scm: highlights_scm.trim_start_matches('\u{feff}').to_owned(),
             },
         );
     }
@@ -352,7 +352,8 @@ impl LanguageRegistry {
                 .map_err(|_| SyntaxError::LanguageUnavailable)?;
             Language::from_raw(func())
         };
-        Query::new(&language, &spec.highlights_scm)
+        let highlights_scm = spec.highlights_scm.trim_start_matches('\u{feff}').to_owned();
+        Query::new(&language, &highlights_scm)
             .map_err(|_| SyntaxError::LanguageUnavailable)?;
 
         self.languages.insert(
@@ -360,7 +361,7 @@ impl LanguageRegistry {
             RegisteredLanguage {
                 _library: Some(Arc::new(library)),
                 language,
-                highlights_scm: spec.highlights_scm,
+                highlights_scm,
             },
         );
         Ok(())
@@ -375,7 +376,7 @@ impl LanguageRegistry {
         let mut name = String::new();
         let mut library_rel = String::new();
         let mut symbol_name = String::new();
-        for raw_line in manifest.lines() {
+        for raw_line in manifest.trim_start_matches('\u{feff}').lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;

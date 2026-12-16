@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (string) @string
 (float) @number
 (integer) @number

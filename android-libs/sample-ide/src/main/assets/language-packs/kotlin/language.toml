@@ -1,4 +1,4 @@
-﻿name = "kotlin"
+name = "kotlin"
 library = "libtree_sitter_kotlin.so"
 symbol = "tree_sitter_kotlin"
 

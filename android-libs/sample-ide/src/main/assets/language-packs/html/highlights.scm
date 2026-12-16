@@ -1,4 +1,4 @@
-﻿(comment) @comment
+(comment) @comment
 (tag_name) @keyword
 (attribute_name) @property
 (attribute_value) @string
