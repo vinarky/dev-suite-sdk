@@ -85,7 +85,8 @@ impl EditorSession {
             eff,
         );
         if let Some(cursor_line) = frame.cursor_line {
-            let cursor_top = (cursor_line as f32) * line_height;
+            let visual_row = self.doc().doc_line_to_visual_row(cursor_line);
+            let cursor_top = (visual_row as f32) * line_height;
             let cursor_bottom = cursor_top + line_height;
             if cursor_top < self.scroll_y {
                 self.scroll_y = cursor_top;
@@ -100,13 +101,14 @@ impl EditorSession {
         let eff = self.effective_density();
         let font_size = 14.0 * eff;
         let line_height = font_size * 1.45;
-        let total_lines = self.doc().line_count().max(1);
-        let digits = total_lines.to_string().len().max(2) as f32;
+        let doc_lines = self.doc().line_count().max(1);
+        let visible_lines = self.doc().visible_line_count().max(1);
+        let digits = doc_lines.to_string().len().max(2) as f32;
         let gutter_width = (digits + 2.5) * (font_size * 0.62);
         let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(0.0);
         let max_line_w = (self.doc().max_line_chars() as f32) * (font_size * 0.62);
         let max_scroll_x = (max_line_w - text_viewport_w).max(0.0);
-        let max_scroll_y = ((total_lines as f32) * line_height - self.viewport_height).max(0.0);
+        let max_scroll_y = ((visible_lines as f32) * line_height - self.viewport_height).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
     }
@@ -1044,7 +1046,8 @@ fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (u
         eff,
     );
     let text_origin_x = frame.gutter_width + (font_size * 0.5);
-    let target_line = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
+    let visual_row = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
+    let target_line = session.doc().visual_row_to_doc_line(visual_row);
     let rel_x = (x + session.scroll_x - text_origin_x).max(0.0);
     let line_text = frame
         .lines
@@ -1152,6 +1155,116 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeE
             session.render_now();
         });
     }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeMoveSelectionEndpoint(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    is_start: jboolean,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            let (line, col) = screen_coords_to_line_byte_col(session, x, y);
+            session.doc_mut().move_selection_endpoint_to_line_byte_col(
+                is_start == JNI_TRUE,
+                line,
+                col,
+            );
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeToggleFoldAtPoint(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            let eff = session.effective_density();
+            let font_size = 14.0 * eff;
+            let line_height = font_size * 1.45;
+            let doc_lines = session.doc().line_count().max(1);
+            let digits = doc_lines.to_string().len().max(2) as f32;
+            let gutter_width = (digits + 2.5) * (font_size * 0.62);
+            if x > gutter_width {
+                return JNI_FALSE;
+            }
+            let visual_row = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
+            let doc_line = session.doc().visual_row_to_doc_line(visual_row);
+            let toggled = session.doc_mut().toggle_fold(doc_line);
+            if toggled {
+                session.clamp_scroll();
+                session.render_now();
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        })
+        .unwrap_or(JNI_FALSE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeAddFoldRange(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    start_line: jint,
+    end_line: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if start_line >= 0 && end_line > start_line {
+            with_session(pointer, |session| {
+                session
+                    .doc_mut()
+                    .add_custom_fold_range(start_line as usize, end_line as usize);
+                session.render_now();
+            });
+        }
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeClearCustomFolds(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.doc_mut().clear_custom_folds();
+            session.clamp_scroll();
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetThemeBackgroundArgb(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| session.doc().theme_background_argb())
+            .unwrap_or(0xFF282C34u32 as i32)
+    }))
+    .unwrap_or(0xFF282C34u32 as i32)
 }
 
 struct TerminalSession {

@@ -3,18 +3,25 @@ package com.vinarky.devsuite.editor
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.ActionMode
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -23,14 +30,17 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
+import android.widget.FrameLayout
 import android.widget.ListPopupWindow
+import android.widget.Magnifier
 import android.widget.OverScroller
 import com.vinarky.devsuite.core.EditorNativeHandle
 
 class EditorView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-) : SurfaceView(context, attrs), SurfaceHolder.Callback, AutoCloseable {
+    private var useTextureView: Boolean = false,
+) : FrameLayout(context, attrs), AutoCloseable {
 
     private val editor = EditorNativeHandle.create()
     private val scroller = OverScroller(context)
@@ -43,6 +53,12 @@ class EditorView @JvmOverloads constructor(
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var fontScale = 1.0f
+    private var renderSurfaceHost: View? = null
+    private var textureSurface: Surface? = null
+    private var magnifier: Magnifier? = null
+    private val handleSizePx = (24f * resources.displayMetrics.density).toInt().coerceAtLeast(36)
+    private val startHandle = createSelectionHandleView(isStart = true)
+    private val endHandle = createSelectionHandleView(isStart = false)
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -68,7 +84,12 @@ class EditorView @JvmOverloads constructor(
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 clearComposingRange()
                 dismissActionMode()
+                if (editor.toggleFoldAtPoint(e.x, e.y)) {
+                    updateSelectionHandles()
+                    return true
+                }
                 editor.tapAt(e.x, e.y)
+                updateSelectionHandles()
                 requestFocus()
                 showSoftInput()
                 return true
@@ -79,6 +100,7 @@ class EditorView @JvmOverloads constructor(
                 lastTouchX = e.x
                 lastTouchY = e.y
                 editor.selectWordAt(e.x, e.y)
+                updateSelectionHandles()
                 requestFocus()
                 showSoftInput()
                 showSelectionActionMode()
@@ -90,7 +112,10 @@ class EditorView @JvmOverloads constructor(
                 lastTouchX = e.x
                 lastTouchY = e.y
                 isSelectingByDrag = true
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 editor.selectWordAt(e.x, e.y)
+                updateSelectionHandles()
+                showMagnifierAt(e.x, e.y)
                 requestFocus()
                 showSelectionActionMode()
             }
@@ -102,6 +127,7 @@ class EditorView @JvmOverloads constructor(
                 distanceY: Float,
             ): Boolean {
                 editor.scrollBy(distanceX, distanceY)
+                updateSelectionHandles()
                 return true
             }
 
@@ -138,6 +164,7 @@ class EditorView @JvmOverloads constructor(
             lastFlingY = scroller.currY
             if (dx != 0f || dy != 0f) {
                 editor.scrollBy(dx, dy)
+                updateSelectionHandles()
             }
             if (!scroller.isFinished) {
                 postOnAnimation(this)
@@ -148,25 +175,112 @@ class EditorView @JvmOverloads constructor(
     init {
         isFocusable = true
         isFocusableInTouchMode = true
-        holder.addCallback(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        }
+        setBackgroundColor(editor.getThemeBackgroundArgb())
+        installRenderSurface()
+        addView(startHandle, LayoutParams(handleSizePx, handleSizePx))
+        addView(endHandle, LayoutParams(handleSizePx, handleSizePx))
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        val width = width.coerceAtLeast(1)
-        val height = height.coerceAtLeast(1)
-        editor.attachSurface(holder.surface, width, height, resources.displayMetrics.density)
-        editor.setFocused(hasFocus())
+    fun setUseTextureView(enabled: Boolean) {
+        if (useTextureView == enabled) return
+        useTextureView = enabled
+        installRenderSurface()
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        editor.resizeSurface(width, height)
-    }
+    private fun installRenderSurface() {
+        renderSurfaceHost?.let { removeView(it) }
+        textureSurface?.release()
+        textureSurface = null
+        val surfaceView: View = if (useTextureView) {
+            TextureView(context).apply {
+                isOpaque = true
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(
+                        surfaceTexture: SurfaceTexture,
+                        w: Int,
+                        h: Int,
+                    ) {
+                        textureSurface?.release()
+                        val s = Surface(surfaceTexture)
+                        textureSurface = s
+                        editor.attachSurface(
+                            s,
+                            w.coerceAtLeast(1),
+                            h.coerceAtLeast(1),
+                            resources.displayMetrics.density,
+                        )
+                        editor.setFocused(hasFocus())
+                    }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        dismissActionMode()
-        removeCallbacks(flingRunnable)
-        scroller.abortAnimation()
-        editor.detachSurface()
+                    override fun onSurfaceTextureSizeChanged(
+                        surfaceTexture: SurfaceTexture,
+                        w: Int,
+                        h: Int,
+                    ) {
+                        editor.resizeSurface(w.coerceAtLeast(1), h.coerceAtLeast(1))
+                        updateSelectionHandles()
+                    }
+
+                    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+                        dismissMagnifier()
+                        dismissActionMode()
+                        removeCallbacks(flingRunnable)
+                        scroller.abortAnimation()
+                        editor.detachSurface()
+                        textureSurface?.release()
+                        textureSurface = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                }
+            }
+        } else {
+            SurfaceView(context).apply {
+                holder.addCallback(
+                    object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            val w = width.coerceAtLeast(1)
+                            val h = height.coerceAtLeast(1)
+                            editor.attachSurface(
+                                holder.surface,
+                                w,
+                                h,
+                                resources.displayMetrics.density,
+                            )
+                            editor.setFocused(hasFocus())
+                        }
+
+                        override fun surfaceChanged(
+                            holder: SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int,
+                        ) {
+                            editor.resizeSurface(width.coerceAtLeast(1), height.coerceAtLeast(1))
+                            updateSelectionHandles()
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            dismissMagnifier()
+                            dismissActionMode()
+                            removeCallbacks(flingRunnable)
+                            scroller.abortAnimation()
+                            editor.detachSurface()
+                        }
+                    },
+                )
+            }
+        }
+        renderSurfaceHost = surfaceView
+        addView(
+            surfaceView,
+            0,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
     }
 
     override fun onCheckIsTextEditor(): Boolean = true
@@ -190,10 +304,13 @@ class EditorView @JvmOverloads constructor(
                     lastTouchX = event.x
                     lastTouchY = event.y
                     editor.extendSelectionAt(event.x, event.y)
+                    updateSelectionHandles()
+                    showMagnifierAt(event.x, event.y)
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     isSelectingByDrag = false
+                    dismissMagnifier()
                     showSelectionActionMode()
                     return true
                 }
@@ -294,9 +411,17 @@ class EditorView @JvmOverloads constructor(
 
     fun nativeHandle(): EditorNativeHandle = editor
 
-    fun setTheme(themeName: String): Boolean = editor.setTheme(themeName)
+    fun setTheme(themeName: String): Boolean {
+        val ok = editor.setTheme(themeName)
+        if (ok) setBackgroundColor(editor.getThemeBackgroundArgb())
+        return ok
+    }
 
-    fun setThemeJson(json: String): Boolean = editor.setThemeJson(json)
+    fun setThemeJson(json: String): Boolean {
+        val ok = editor.setThemeJson(json)
+        if (ok) setBackgroundColor(editor.getThemeBackgroundArgb())
+        return ok
+    }
 
     fun createTab(text: String = "", languageName: String = "plaintext"): Int {
         clearComposingRange()
@@ -320,9 +445,98 @@ class EditorView @JvmOverloads constructor(
         editor.setSoftWrap(enabled)
     }
 
-    fun toggleFoldAtLine(line: Int): Boolean = editor.toggleFoldAtLine(line)
+    fun toggleFoldAtLine(line: Int): Boolean {
+        val ok = editor.toggleFoldAtLine(line)
+        updateSelectionHandles()
+        return ok
+    }
+
+    fun addFoldRange(startLine: Int, endLine: Int) {
+        editor.addFoldRange(startLine, endLine)
+    }
+
+    fun clearCustomFolds() {
+        editor.clearCustomFolds()
+    }
 
     fun getSelectionCoords(): FloatArray = editor.getSelectionCoords()
+
+    private fun createSelectionHandleView(isStart: Boolean): View {
+        val density = resources.displayMetrics.density
+        val drawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#61AFEF"))
+            setStroke((2f * density).toInt().coerceAtLeast(2), Color.WHITE)
+        }
+        return View(context).apply {
+            background = drawable
+            visibility = View.GONE
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        dismissActionMode()
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val loc = IntArray(2)
+                        this@EditorView.getLocationOnScreen(loc)
+                        val x = (event.rawX - loc[0]).coerceIn(0f, this@EditorView.width.toFloat())
+                        val y = (event.rawY - loc[1]).coerceIn(0f, this@EditorView.height.toFloat())
+                        lastTouchX = x
+                        lastTouchY = y
+                        editor.moveSelectionEndpoint(isStart, x, y)
+                        updateSelectionHandles()
+                        showMagnifierAt(x, y)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        dismissMagnifier()
+                        showSelectionActionMode()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+
+    private fun updateSelectionHandles() {
+        val coords = editor.getSelectionCoords()
+        if (coords.size < 5 || coords[0] < 0.5f) {
+            startHandle.visibility = View.GONE
+            endHandle.visibility = View.GONE
+            return
+        }
+        val half = handleSizePx * 0.5f
+        startHandle.visibility = View.VISIBLE
+        endHandle.visibility = View.VISIBLE
+        startHandle.translationX = coords[1] - half
+        startHandle.translationY = coords[2]
+        endHandle.translationX = coords[3] - half
+        endHandle.translationY = coords[4]
+    }
+
+    private fun showMagnifierAt(x: Float, y: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val target = renderSurfaceHost ?: this
+        val mag = magnifier ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Magnifier.Builder(target).build()
+        } else {
+            @Suppress("DEPRECATION")
+            Magnifier(target)
+        }.also { magnifier = it }
+        mag.show(x.coerceIn(0f, width.toFloat()), y.coerceIn(0f, height.toFloat()))
+    }
+
+    private fun dismissMagnifier() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            magnifier?.dismiss()
+            magnifier = null
+        }
+    }
 
     fun setDiagnostic(line: Int, startCol: Int, endCol: Int, isError: Boolean) {
         editor.setDiagnostic(line, startCol, endCol, isError)
@@ -437,8 +651,11 @@ class EditorView @JvmOverloads constructor(
     }
 
     override fun close() {
+        dismissMagnifier()
         dismissActionMode()
         removeCallbacks(flingRunnable)
+        textureSurface?.release()
+        textureSurface = null
         editor.close()
     }
 

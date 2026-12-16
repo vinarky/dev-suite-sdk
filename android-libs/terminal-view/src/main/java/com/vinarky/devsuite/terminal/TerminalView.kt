@@ -3,18 +3,24 @@ package com.vinarky.devsuite.terminal
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.os.Build
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import com.vinarky.devsuite.core.EditorNativeHandle
 import com.vinarky.devsuite.core.TerminalNativeHandle
 
@@ -22,11 +28,14 @@ class TerminalView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     workingDir: String? = context.filesDir?.absolutePath,
-) : SurfaceView(context, attrs), SurfaceHolder.Callback, AutoCloseable {
+    private var useTextureView: Boolean = false,
+) : FrameLayout(context, attrs), AutoCloseable {
 
     private val terminal = TerminalNativeHandle.create(workingDir)
     private var linkedEditor: EditorNativeHandle? = null
     private var fontScale = 1.0f
+    private var renderSurfaceHost: View? = null
+    private var textureSurface: Surface? = null
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -69,7 +78,98 @@ class TerminalView @JvmOverloads constructor(
     init {
         isFocusable = true
         isFocusableInTouchMode = true
-        holder.addCallback(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        }
+        setBackgroundColor(0xFF282C34.toInt())
+        installRenderSurface()
+    }
+
+    fun setUseTextureView(enabled: Boolean) {
+        if (useTextureView == enabled) return
+        useTextureView = enabled
+        installRenderSurface()
+    }
+
+    private fun installRenderSurface() {
+        renderSurfaceHost?.let { removeView(it) }
+        textureSurface?.release()
+        textureSurface = null
+        val surfaceView: View = if (useTextureView) {
+            TextureView(context).apply {
+                isOpaque = true
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(
+                        surfaceTexture: SurfaceTexture,
+                        w: Int,
+                        h: Int,
+                    ) {
+                        textureSurface?.release()
+                        val s = Surface(surfaceTexture)
+                        textureSurface = s
+                        terminal.attachSurface(
+                            s,
+                            w.coerceAtLeast(1),
+                            h.coerceAtLeast(1),
+                            resources.displayMetrics.density,
+                        )
+                        terminal.setFocused(hasFocus())
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(
+                        surfaceTexture: SurfaceTexture,
+                        w: Int,
+                        h: Int,
+                    ) {
+                        terminal.resizeSurface(w.coerceAtLeast(1), h.coerceAtLeast(1))
+                    }
+
+                    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+                        terminal.detachSurface()
+                        textureSurface?.release()
+                        textureSurface = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                }
+            }
+        } else {
+            SurfaceView(context).apply {
+                holder.addCallback(
+                    object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            terminal.attachSurface(
+                                holder.surface,
+                                width.coerceAtLeast(1),
+                                height.coerceAtLeast(1),
+                                resources.displayMetrics.density,
+                            )
+                            terminal.setFocused(hasFocus())
+                        }
+
+                        override fun surfaceChanged(
+                            holder: SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int,
+                        ) {
+                            terminal.resizeSurface(width.coerceAtLeast(1), height.coerceAtLeast(1))
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            terminal.detachSurface()
+                        }
+                    },
+                )
+            }
+        }
+        renderSurfaceHost = surfaceView
+        addView(
+            surfaceView,
+            0,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
     }
 
     fun linkEditor(editorHandle: EditorNativeHandle) {
@@ -87,24 +187,6 @@ class TerminalView @JvmOverloads constructor(
 
     fun runLinkedEditorSelection(): Boolean =
         linkedEditor?.let { terminal.runEditorSelection(it) } ?: false
-
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        terminal.attachSurface(
-            holder.surface,
-            width.coerceAtLeast(1),
-            height.coerceAtLeast(1),
-            resources.displayMetrics.density,
-        )
-        terminal.setFocused(hasFocus())
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        terminal.resizeSurface(width, height)
-    }
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        terminal.detachSurface()
-    }
 
     override fun onCheckIsTextEditor(): Boolean = true
 
@@ -174,6 +256,8 @@ class TerminalView @JvmOverloads constructor(
     }
 
     override fun close() {
+        textureSurface?.release()
+        textureSurface = null
         terminal.close()
     }
 

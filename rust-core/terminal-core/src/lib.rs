@@ -233,6 +233,7 @@ impl TerminalEmulator {
             soft_wrap: false,
             diagnostics: Vec::new(),
             folds: Vec::new(),
+            matching_brackets: Vec::new(),
             background: self.theme.background,
             gutter_background: self.theme.background,
             gutter_text: self.theme.gutter_text,

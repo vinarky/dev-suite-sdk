@@ -96,6 +96,42 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun toggleFoldAtPoint(x: Float, y: Float): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeToggleFoldAtPoint(handle, x, y)
+    }
+
+    @Synchronized
+    fun addFoldRange(startLine: Int, endLine: Int) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeAddFoldRange(handle, startLine, endLine)
+        }
+    }
+
+    @Synchronized
+    fun clearCustomFolds() {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeClearCustomFolds(handle)
+        }
+    }
+
+    @Synchronized
+    fun moveSelectionEndpoint(isStart: Boolean, x: Float, y: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeMoveSelectionEndpoint(handle, isStart, x, y)
+        }
+    }
+
+    @Synchronized
+    fun getThemeBackgroundArgb(): Int {
+        val handle = pointer
+        return if (handle == 0L) 0xFF282C34.toInt() else nativeGetThemeBackgroundArgb(handle)
+    }
+
+    @Synchronized
     fun getSelectionCoords(): FloatArray {
         val handle = pointer
         return if (handle == 0L) floatArrayOf(0f, 0f, 0f, 0f, 0f) else nativeGetSelectionCoords(handle)
@@ -324,6 +360,16 @@ class EditorNativeHandle private constructor() : NativeHandle {
     private external fun nativeSetFontScale(pointer: Long, scale: Float)
     private external fun nativeSetSoftWrap(pointer: Long, enabled: Boolean)
     private external fun nativeToggleFoldAtLine(pointer: Long, line: Int): Boolean
+    private external fun nativeToggleFoldAtPoint(pointer: Long, x: Float, y: Float): Boolean
+    private external fun nativeAddFoldRange(pointer: Long, startLine: Int, endLine: Int)
+    private external fun nativeClearCustomFolds(pointer: Long)
+    private external fun nativeMoveSelectionEndpoint(
+        pointer: Long,
+        isStart: Boolean,
+        x: Float,
+        y: Float,
+    )
+    private external fun nativeGetThemeBackgroundArgb(pointer: Long): Int
     private external fun nativeGetSelectionCoords(pointer: Long): FloatArray
     private external fun nativeGetCompletions(pointer: Long, prefix: String): String?
     private external fun nativeSetDiagnostic(
