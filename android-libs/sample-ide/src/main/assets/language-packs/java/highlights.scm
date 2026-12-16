@@ -8,4 +8,8 @@
 (type_identifier) @type
 (method_declaration name: (identifier) @function)
 (method_invocation name: (identifier) @function)
-["class" "interface" "enum" "extends" "implements" "public" "private" "protected" "static" "final" "void" "int" "long" "double" "float" "boolean" "if" "else" "for" "while" "return" "new" "import" "package" "try" "catch" "throw"] @keyword
+(void_type) @type.builtin
+(integral_type) @type.builtin
+(floating_point_type) @type.builtin
+(boolean_type) @type.builtin
+["class" "interface" "enum" "extends" "implements" "public" "private" "protected" "static" "final" "if" "else" "for" "while" "return" "new" "import" "package" "try" "catch" "throw"] @keyword
