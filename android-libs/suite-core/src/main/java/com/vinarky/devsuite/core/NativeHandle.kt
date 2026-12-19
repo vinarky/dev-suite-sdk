@@ -333,6 +333,48 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun loadFontBytes(bytes: ByteArray): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeLoadFontBytes(handle, bytes)
+    }
+
+    @Synchronized
+    fun goToLine(lineZeroBased: Int): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeGoToLine(handle, lineZeroBased)
+    }
+
+    @Synchronized
+    fun getCursorLineCol(): IntArray {
+        val handle = pointer
+        return if (handle == 0L) intArrayOf(0, 0) else (nativeGetCursorLineCol(handle) ?: intArrayOf(0, 0))
+    }
+
+    @Synchronized
+    fun toggleLineComment(prefix: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeToggleLineComment(handle, prefix)
+    }
+
+    @Synchronized
+    fun insertPairedOrWrap(open: String, close: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeInsertPairedOrWrap(handle, open, close)
+    }
+
+    @Synchronized
+    fun getOutlineJson(): String {
+        val handle = pointer
+        return if (handle == 0L) "[]" else nativeGetOutlineJson(handle) ?: "[]"
+    }
+
+    @Synchronized
+    fun getLabelsJson(): String {
+        val handle = pointer
+        return if (handle == 0L) "[]" else nativeGetLabelsJson(handle) ?: "[]"
+    }
+
+    @Synchronized
     fun tapAt(x: Float, y: Float) {
         val handle = pointer
         if (handle != 0L) {
@@ -476,6 +518,13 @@ class EditorNativeHandle private constructor() : NativeHandle {
     private external fun nativeSetBottomPaddingPx(pointer: Long, bottomPx: Float)
     private external fun nativeGetSelectedText(pointer: Long): String?
     private external fun nativeScrollBy(pointer: Long, dx: Float, dy: Float)
+    private external fun nativeLoadFontBytes(pointer: Long, bytes: ByteArray): Boolean
+    private external fun nativeGoToLine(pointer: Long, line: Int): Boolean
+    private external fun nativeGetCursorLineCol(pointer: Long): IntArray?
+    private external fun nativeToggleLineComment(pointer: Long, prefix: String): Boolean
+    private external fun nativeInsertPairedOrWrap(pointer: Long, open: String, close: String): Boolean
+    private external fun nativeGetOutlineJson(pointer: Long): String?
+    private external fun nativeGetLabelsJson(pointer: Long): String?
     private external fun nativeTapAt(pointer: Long, x: Float, y: Float)
     private external fun nativeMoveCursor(pointer: Long, direction: Int, extendSelection: Boolean)
     private external fun nativeSelectAll(pointer: Long)

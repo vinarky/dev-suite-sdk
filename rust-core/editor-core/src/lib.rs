@@ -1365,11 +1365,19 @@ impl EditorDocument {
             })
             .collect();
 
-        let visible_diagnostics = self
-            .diagnostics
-            .iter()
+        let mut all_diagnostics = self.diagnostics.clone();
+        all_diagnostics.extend(self.collect_syntax_error_diagnostics());
+        if let Some((line, col)) = self.unmatched_bracket_position() {
+            all_diagnostics.push(DiagnosticSpan {
+                line,
+                start_col_byte: col,
+                end_col_byte: col + 1,
+                is_error: true,
+            });
+        }
+        let visible_diagnostics = all_diagnostics
+            .into_iter()
             .filter(|d| d.line >= first_doc_line && d.line <= last_doc_line)
-            .cloned()
             .collect();
 
         RenderFrame {
@@ -1506,6 +1514,211 @@ impl EditorDocument {
         Ok(true)
     }
 
+    pub fn cursor_line_col(&self) -> (usize, usize) {
+        let line = self.buffer.rope.byte_to_line(self.cursor_byte);
+        let col = self
+            .cursor_byte
+            .saturating_sub(self.buffer.rope.line_to_byte(line));
+        (line, col)
+    }
+
+    pub fn go_to_line(&mut self, line_zero_based: usize) {
+        let total = self.buffer.rope.len_lines().max(1);
+        let target = line_zero_based.min(total - 1);
+        let byte_pos = self.buffer.rope.line_to_byte(target);
+        self.cursor_byte = byte_pos;
+        self.selection_anchor_byte = None;
+    }
+
+    pub fn toggle_line_comment(&mut self, prefix: &str) -> Result<(), DocumentError> {
+        if prefix.is_empty() {
+            return Ok(());
+        }
+        let (sel_start, sel_end) = self
+            .selection_bytes()
+            .unwrap_or((self.cursor_byte, self.cursor_byte));
+        let start_line = self.buffer.rope.byte_to_line(sel_start);
+        let mut end_line = self.buffer.rope.byte_to_line(sel_end);
+        if sel_end > sel_start
+            && end_line > start_line
+            && sel_end == self.buffer.rope.line_to_byte(end_line)
+        {
+            end_line -= 1;
+        }
+        let range_start = self.buffer.rope.line_to_byte(start_line);
+        let range_end = if end_line + 1 < self.buffer.rope.len_lines() {
+            self.buffer.rope.line_to_byte(end_line + 1)
+        } else {
+            self.buffer.rope.len_bytes()
+        };
+
+        let mut lines: Vec<String> = (start_line..=end_line)
+            .map(|idx| self.buffer.rope.line(idx).to_string())
+            .collect();
+        let all_commented = lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .all(|l| l.trim_start().starts_with(prefix));
+
+        let mut replacement = String::new();
+        for line in lines.drain(..) {
+            if line.trim().is_empty() {
+                replacement.push_str(&line);
+                continue;
+            }
+            let indent_len = line.len() - line.trim_start().len();
+            let (indent, rest) = line.split_at(indent_len);
+            if all_commented {
+                let after = rest.strip_prefix(prefix).unwrap_or(rest);
+                let after = after.strip_prefix(' ').unwrap_or(after);
+                replacement.push_str(indent);
+                replacement.push_str(after);
+            } else {
+                replacement.push_str(indent);
+                replacement.push_str(prefix);
+                if !prefix.ends_with(' ') {
+                    replacement.push(' ');
+                }
+                replacement.push_str(rest);
+            }
+        }
+
+        self.replace_bytes(range_start, range_end, &replacement)?;
+        if sel_end > sel_start {
+            self.selection_anchor_byte = Some(range_start);
+            self.cursor_byte = range_start + replacement.len();
+        } else {
+            self.selection_anchor_byte = None;
+            self.cursor_byte = range_start;
+        }
+        Ok(())
+    }
+
+    pub fn insert_paired_or_wrap(&mut self, open: &str, close: &str) -> Result<(), DocumentError> {
+        if let Some((start, end)) = self.selection_bytes() {
+            let selected = self.selected_text();
+            let wrapped = format!("{open}{selected}{close}");
+            self.replace_bytes(start, end, &wrapped)?;
+            let new_pos = start + wrapped.len();
+            self.cursor_byte = new_pos.min(self.buffer.rope.len_bytes());
+            self.selection_anchor_byte = None;
+        } else {
+            let pos = self.cursor_byte;
+            let combined = format!("{open}{close}");
+            self.replace_bytes(pos, pos, &combined)?;
+            self.cursor_byte = (pos + open.len()).min(self.buffer.rope.len_bytes());
+            self.selection_anchor_byte = None;
+        }
+        Ok(())
+    }
+
+    pub fn collect_syntax_error_diagnostics(&self) -> Vec<DiagnosticSpan> {
+        let mut out = Vec::new();
+        let Some(tree) = self.tree.as_ref() else {
+            return out;
+        };
+        fn walk(node: tree_sitter::Node<'_>, out: &mut Vec<DiagnosticSpan>) {
+            if out.len() >= 100 {
+                return;
+            }
+            if node.is_error() || node.is_missing() {
+                let start = node.start_position();
+                let end = node.end_position();
+                let end_col = if end.row == start.row {
+                    end.column.max(start.column + 1)
+                } else {
+                    start.column + 1
+                };
+                out.push(DiagnosticSpan {
+                    line: start.row,
+                    start_col_byte: start.column,
+                    end_col_byte: end_col,
+                    is_error: true,
+                });
+                return;
+            }
+            for i in 0..node.child_count() {
+                if let Some(child) = node.child(i) {
+                    walk(child, out);
+                }
+            }
+        }
+        walk(tree.root_node(), &mut out);
+        out
+    }
+
+    pub fn extract_outline(&self) -> Vec<(usize, String, usize)> {
+        let mut out = Vec::new();
+        let Some(tree) = self.tree.as_ref() else {
+            return out;
+        };
+        let src = self.text();
+        fn walk(node: tree_sitter::Node<'_>, src: &str, out: &mut Vec<(usize, String, usize)>) {
+            let level = match node.kind() {
+                "part" => Some(0),
+                "chapter" => Some(1),
+                "section" => Some(2),
+                "subsection" => Some(3),
+                "subsubsection" => Some(4),
+                _ => None,
+            };
+            if let Some(lvl) = level {
+                if let Some(text_node) = node.child_by_field_name("text") {
+                    if let Ok(raw) = text_node.utf8_text(src.as_bytes()) {
+                        let cleaned = raw
+                            .trim()
+                            .trim_start_matches('{')
+                            .trim_end_matches('}')
+                            .trim()
+                            .to_string();
+                        if !cleaned.is_empty() {
+                            out.push((lvl, cleaned, node.start_position().row));
+                        }
+                    }
+                }
+            }
+            for i in 0..node.child_count() {
+                if let Some(child) = node.child(i) {
+                    walk(child, src, out);
+                }
+            }
+        }
+        walk(tree.root_node(), &src, &mut out);
+        out
+    }
+
+    pub fn extract_labels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(tree) = self.tree.as_ref() else {
+            return out;
+        };
+        let src = self.text();
+        fn walk(node: tree_sitter::Node<'_>, src: &str, out: &mut Vec<String>) {
+            if node.kind() == "label_definition" {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    if let Ok(raw) = name_node.utf8_text(src.as_bytes()) {
+                        let cleaned = raw
+                            .trim()
+                            .trim_start_matches('{')
+                            .trim_end_matches('}')
+                            .trim()
+                            .to_string();
+                        if !cleaned.is_empty() && !out.contains(&cleaned) {
+                            out.push(cleaned);
+                        }
+                    }
+                }
+            }
+            for i in 0..node.child_count() {
+                if let Some(child) = node.child(i) {
+                    walk(child, src, out);
+                }
+            }
+        }
+        walk(tree.root_node(), &src, &mut out);
+        out
+    }
+
     pub fn find_matching_bracket(&self) -> Option<usize> {
         self.find_matching_bracket_pair().map(|(_, match_pos)| match_pos)
     }
@@ -1557,16 +1770,60 @@ impl EditorDocument {
         None
     }
 
+    pub fn unmatched_bracket_position(&self) -> Option<(usize, usize)> {
+        let content = self.text();
+        let bytes = content.as_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+        let is_bracket = |b: u8| matches!(b, b'(' | b')' | b'{' | b'}' | b'[' | b']');
+        let mut pos = self.cursor_byte.min(bytes.len().saturating_sub(1));
+        if !is_bracket(bytes[pos]) && self.cursor_byte > 0 && is_bracket(bytes[self.cursor_byte - 1]) {
+            pos = self.cursor_byte - 1;
+        }
+        if !is_bracket(bytes[pos]) {
+            return None;
+        }
+        if self.find_matching_bracket_pair().is_none() {
+            let line = self.buffer.rope.byte_to_line(pos);
+            let col = pos.saturating_sub(self.buffer.rope.line_to_byte(line));
+            Some((line, col))
+        } else {
+            None
+        }
+    }
+
+    fn find_matching_latex_env_positions(&self) -> Option<Vec<(usize, usize)>> {
+        let tree = self.tree.as_ref()?;
+        let mut node = tree
+            .root_node()
+            .descendant_for_byte_range(self.cursor_byte, self.cursor_byte)?;
+        while let Some(parent) = node.parent() {
+            if matches!(node.kind(), "begin" | "end") {
+                if let (Some(b_node), Some(e_node)) = (
+                    parent.child_by_field_name("begin"),
+                    parent.child_by_field_name("end"),
+                ) {
+                    let b_pos = b_node.start_position();
+                    let e_pos = e_node.start_position();
+                    return Some(vec![(b_pos.row, b_pos.column), (e_pos.row, e_pos.column)]);
+                }
+            }
+            node = parent;
+        }
+        None
+    }
+
     pub fn matching_bracket_positions(&self) -> Vec<(usize, usize)> {
-        let Some((a, b)) = self.find_matching_bracket_pair() else {
-            return Vec::new();
-        };
-        let to_line_col = |byte_pos: usize| {
-            let line = self.buffer.rope.byte_to_line(byte_pos);
-            let col = byte_pos.saturating_sub(self.buffer.rope.line_to_byte(line));
-            (line, col)
-        };
-        vec![to_line_col(a), to_line_col(b)]
+        if let Some((a, b)) = self.find_matching_bracket_pair() {
+            let to_line_col = |byte_pos: usize| {
+                let line = self.buffer.rope.byte_to_line(byte_pos);
+                let col = byte_pos.saturating_sub(self.buffer.rope.line_to_byte(line));
+                (line, col)
+            };
+            return vec![to_line_col(a), to_line_col(b)];
+        }
+        self.find_matching_latex_env_positions().unwrap_or_default()
     }
 
     pub fn auto_indent_for_newline(&self) -> String {
@@ -1580,10 +1837,12 @@ impl EditorDocument {
         let line_start_byte = self.buffer.rope.line_to_byte(line_idx);
         let before_cursor = &line_str[..self.cursor_byte.saturating_sub(line_start_byte).min(line_str.len())];
         let trimmed = before_cursor.trim_end();
+        let has_unclosed_latex_begin = trimmed.contains("\\begin{") && !trimmed.contains("\\end{");
         if trimmed.ends_with('{')
             || trimmed.ends_with('(')
             || trimmed.ends_with('[')
             || trimmed.ends_with(':')
+            || has_unclosed_latex_begin
         {
             format!("{base_indent}  ")
         } else {
@@ -2344,5 +2603,30 @@ mod tests {
         bracket_doc.select_word_at_line_byte_col(0, 2);
         bracket_doc.move_selection_endpoint_to_line_byte_col(true, 0, 0);
         assert_eq!(bracket_doc.selected_text(), "a(b");
+    }
+
+    #[test]
+    fn toggle_comment_paired_wrap_goto_line_and_latex_indent() {
+        let mut doc = EditorDocument::from_text("\\begin{itemize}\n\\item One\n\\end{itemize}").unwrap();
+        doc.move_cursor_to_line_byte_col(0, 15).unwrap();
+        assert_eq!(doc.auto_indent_for_newline(), "  ");
+
+        doc.go_to_line(1);
+        assert_eq!(doc.cursor_line_col(), (1, 0));
+
+        doc.toggle_line_comment("%").unwrap();
+        assert_eq!(doc.text(), "\\begin{itemize}\n% \\item One\n\\end{itemize}");
+        doc.toggle_line_comment("%").unwrap();
+        assert_eq!(doc.text(), "\\begin{itemize}\n\\item One\n\\end{itemize}");
+
+        let mut wrap_doc = EditorDocument::from_text("alpha").unwrap();
+        wrap_doc.set_selection_utf16(0, 5).unwrap();
+        wrap_doc.insert_paired_or_wrap("{", "}").unwrap();
+        assert_eq!(wrap_doc.text(), "{alpha}");
+        assert_eq!(wrap_doc.unmatched_bracket_position(), None);
+
+        let mut broken = EditorDocument::from_text("{alpha").unwrap();
+        broken.move_cursor_to_line_byte_col(0, 0).unwrap();
+        assert_eq!(broken.unmatched_bracket_position(), Some((0, 0)));
     }
 }

@@ -646,7 +646,17 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeC
             return JNI_FALSE;
         };
         with_session(pointer, |session| {
-            let ok = session.doc_mut().insert_or_replace_selection(&text).is_ok();
+            let to_insert = if text == "\n" {
+                let indent = session.doc_mut().auto_indent_for_newline();
+                if indent.is_empty() {
+                    text
+                } else {
+                    format!("\n{indent}")
+                }
+            } else {
+                text
+            };
+            let ok = session.doc_mut().insert_or_replace_selection(&to_insert).is_ok();
             if ok {
                 session.ensure_cursor_visible();
                 session.render_now();
@@ -1155,6 +1165,213 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
             session.render_now();
         });
     }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeLoadFontBytes(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    bytes: JByteArray,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(font_bytes) = env.convert_byte_array(&bytes) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            session.renderer.load_font_bytes(font_bytes);
+            session.render_now();
+            true
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGoToLine(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    line: jint,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        if line < 0 {
+            return JNI_FALSE;
+        }
+        with_session(pointer, |session| {
+            session.doc_mut().go_to_line(line as usize);
+            session.ensure_cursor_visible();
+            session.render_now();
+            true
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetCursorLineCol(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jni::sys::jintArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some((line, col)) = with_session(pointer, |session| session.doc_mut().cursor_line_col())
+        else {
+            return std::ptr::null_mut();
+        };
+        let Ok(arr) = env.new_int_array(2) else {
+            return std::ptr::null_mut();
+        };
+        if env
+            .set_int_array_region(&arr, 0, &[line as jint, col as jint])
+            .is_err()
+        {
+            return std::ptr::null_mut();
+        }
+        arr.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeToggleLineComment(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    prefix: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(prefix) = java_string(&env, &prefix) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc_mut().toggle_line_comment(&prefix).is_ok();
+            if ok {
+                session.ensure_cursor_visible();
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeInsertPairedOrWrap(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    open: JString,
+    close: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(open) = java_string(&env, &open) else {
+            return JNI_FALSE;
+        };
+        let Some(close) = java_string(&env, &close) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session.doc_mut().insert_paired_or_wrap(&open, &close).is_ok();
+            if ok {
+                session.ensure_cursor_visible();
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetOutlineJson(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(items) = with_session(pointer, |session| session.doc_mut().extract_outline())
+        else {
+            return std::ptr::null_mut();
+        };
+        let mut json = String::from("[");
+        for (i, (level, title, line)) in items.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            use std::fmt::Write;
+            let _ = write!(
+                json,
+                "{{\"level\":{},\"title\":{},\"line\":{}}}",
+                level,
+                escape_json_str(title),
+                line
+            );
+        }
+        json.push(']');
+        new_jstring(&env, &json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetLabelsJson(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(labels) = with_session(pointer, |session| session.doc_mut().extract_labels())
+        else {
+            return std::ptr::null_mut();
+        };
+        let mut json = String::from("[");
+        for (i, label) in labels.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(&escape_json_str(label));
+        }
+        json.push(']');
+        new_jstring(&env, &json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (usize, usize) {

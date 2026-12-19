@@ -757,6 +757,30 @@ class EditorView @JvmOverloads constructor(
         return ok
     }
 
+    fun loadFontBytes(bytes: ByteArray): Boolean = editor.loadFontBytes(bytes)
+
+    fun goToLine(lineZeroBased: Int): Boolean = editor.goToLine(lineZeroBased)
+
+    fun getCursorLineCol(): IntArray = editor.getCursorLineCol()
+
+    fun toggleLineComment(prefix: String): Boolean {
+        clearComposingRange()
+        val ok = editor.toggleLineComment(prefix)
+        if (ok) notifyTextChanged()
+        return ok
+    }
+
+    fun insertPairedOrWrap(open: String, close: String): Boolean {
+        clearComposingRange()
+        val ok = editor.insertPairedOrWrap(open, close)
+        if (ok) notifyTextChanged()
+        return ok
+    }
+
+    fun getOutlineJson(): String = editor.getOutlineJson()
+
+    fun getLabelsJson(): String = editor.getLabelsJson()
+
     override fun close() {
         dismissMagnifier()
         dismissActionMode()
