@@ -1269,17 +1269,36 @@ impl EditorDocument {
         viewport_height: f32,
         density: f32,
     ) -> RenderFrame {
+        self.build_render_frame_with_range(scroll_x, scroll_y, viewport_height, density, None, None)
+    }
+
+    pub fn build_render_frame_with_range(
+        &self,
+        scroll_x: f32,
+        scroll_y: f32,
+        viewport_height: f32,
+        density: f32,
+        start_visual_row: Option<usize>,
+        max_scroll_y_override: Option<f32>,
+    ) -> RenderFrame {
         let scale = density.max(1.0);
         let font_size = 14.0 * scale;
         let line_height = font_size * 1.45;
         let visible_indices = self.visible_line_indices();
         let total_visual_lines = visible_indices.len().max(1);
-        let max_scroll_y = ((total_visual_lines as f32) * line_height - viewport_height).max(0.0);
-        let clamped_scroll_y = scroll_y.clamp(0.0, max_scroll_y);
+        let max_scroll_y = max_scroll_y_override
+            .unwrap_or_else(|| ((total_visual_lines as f32) * line_height - viewport_height).max(0.0));
+        let clamped_scroll_y = scroll_y.clamp(0.0, max_scroll_y.max(0.0));
 
-        let first_visible_row = (clamped_scroll_y / line_height).floor().max(0.0) as usize;
-        let visible_count = ((viewport_height / line_height).ceil().max(1.0) as usize) + 2;
-        let last_visible_row = (first_visible_row + visible_count).min(total_visual_lines);
+        let first_visible_row = start_visual_row
+            .unwrap_or_else(|| (clamped_scroll_y / line_height).floor().max(0.0) as usize)
+            .min(total_visual_lines.saturating_sub(1));
+        let last_visible_row = if start_visual_row.is_some() {
+            total_visual_lines
+        } else {
+            let visible_count = ((viewport_height / line_height).ceil().max(1.0) as usize) + 2;
+            (first_visible_row + visible_count).min(total_visual_lines)
+        };
 
         let first_doc_line = visible_indices
             .get(first_visible_row)

@@ -138,9 +138,60 @@ enum RenderCommand {
     Shutdown(Arc<(Mutex<bool>, Condvar)>),
 }
 
+#[derive(Clone, Default)]
+pub struct HitTestLine {
+    pub doc_line: usize,
+    pub y_top: f32,
+    pub row_count: usize,
+    pub text: String,
+}
+
+#[derive(Clone, Default)]
+pub struct HitTestSnapshot {
+    pub lines: Vec<HitTestLine>,
+    pub text_origin_x: f32,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub wrap_width: Option<f32>,
+    pub total_content_height: f32,
+}
+
+impl HitTestSnapshot {
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.lines.is_empty() || self.line_height <= 0.0 {
+            return None;
+        }
+        let target = if y < self.lines[0].y_top {
+            &self.lines[0]
+        } else {
+            self.lines
+                .iter()
+                .find(|l| {
+                    let bottom = l.y_top + (l.row_count.max(1) as f32) * self.line_height;
+                    y >= l.y_top && y < bottom
+                })
+                .unwrap_or_else(|| self.lines.last().expect("non-empty"))
+        };
+
+        let rel_x = (x - self.text_origin_x).max(0.0);
+        let local_row = (((y - target.y_top).max(0.0)) / self.line_height).floor() as usize;
+        let clamped_row = local_row.min(target.row_count.saturating_sub(1));
+        let byte_col = hit_test_wrapped_line_byte_col(
+            &target.text,
+            self.font_size,
+            self.line_height,
+            self.wrap_width,
+            clamped_row,
+            rel_x,
+        );
+        Some((target.doc_line, byte_col))
+    }
+}
+
 pub struct RenderEngine {
     sender: Sender<RenderCommand>,
     selection_coords: Arc<Mutex<SelectionCoords>>,
+    hit_test_snapshot: Arc<Mutex<HitTestSnapshot>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -148,20 +199,46 @@ impl RenderEngine {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::channel();
         let selection_coords = Arc::new(Mutex::new(SelectionCoords::default()));
+        let hit_test_snapshot = Arc::new(Mutex::new(HitTestSnapshot::default()));
         let sel_clone = Arc::clone(&selection_coords);
+        let hit_clone = Arc::clone(&hit_test_snapshot);
         let thread = thread::Builder::new()
             .name("devsuite-render".to_owned())
-            .spawn(move || render_loop(receiver, sel_clone))
+            .spawn(move || render_loop(receiver, sel_clone, hit_clone))
             .expect("failed to spawn render thread");
         Self {
             sender,
             selection_coords,
+            hit_test_snapshot,
             thread: Some(thread),
         }
     }
 
     pub fn load_font_bytes(&self, bytes: Vec<u8>) {
+        HIT_TEST_FONT_SYSTEM.with(|fs_cell| {
+            fs_cell.borrow_mut().db_mut().load_font_data(bytes.clone());
+        });
         let _ = self.sender.send(RenderCommand::LoadFont(bytes));
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let snap = self
+            .hit_test_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        snap.hit_test(x, y)
+    }
+
+    pub fn total_content_height(&self) -> Option<f32> {
+        let snap = self
+            .hit_test_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if snap.total_content_height > 0.0 {
+            Some(snap.total_content_height)
+        } else {
+            None
+        }
     }
 
     pub fn selection_coords(&self) -> SelectionCoords {
@@ -309,6 +386,7 @@ fn create_font_system() -> FontSystem {
 fn render_loop(
     receiver: Receiver<RenderCommand>,
     selection_coords: Arc<Mutex<SelectionCoords>>,
+    hit_test_snapshot: Arc<Mutex<HitTestSnapshot>>,
 ) {
     const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
@@ -399,7 +477,7 @@ fn render_loop(
 
         if should_draw {
             if let (Some(state), Some(frame)) = (gpu.as_mut(), latest_frame.as_ref()) {
-                let coords = draw_frame(
+                let (coords, snapshot) = draw_frame(
                     state,
                     &mut font_system,
                     &mut swash_cache,
@@ -409,6 +487,11 @@ fn render_loop(
                 *selection_coords
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = coords;
+                if let Some(snap) = snapshot {
+                    *hit_test_snapshot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = snap;
+                }
             }
         }
     }
@@ -718,15 +801,15 @@ fn draw_frame(
     swash_cache: &mut SwashCache,
     frame: &RenderFrame,
     cursor_visible: bool,
-) -> SelectionCoords {
+) -> (SelectionCoords, Option<HitTestSnapshot>) {
     let mut sel_coords = SelectionCoords::default();
     let output = match state.surface.get_current_texture() {
         Ok(tex) => tex,
         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
             state.surface.configure(&state.device, &state.config);
-            return sel_coords;
+            return (sel_coords, None);
         }
-        Err(_) => return sel_coords,
+        Err(_) => return (sel_coords, None),
     };
 
     let screen_w = state.config.width as f32;
@@ -824,22 +907,43 @@ fn draw_frame(
                 None,
             );
             if let Some(fold) = frame.folds.iter().find(|f| f.line == doc_line_idx) {
-                let marker = if fold.is_folded { ">" } else { "v" };
-                let _ = draw_text_run(
-                    state,
-                    font_system,
-                    swash_cache,
-                    &mut gutter_fg_vertices,
-                    &mut gutter_fg_indices,
-                    marker,
-                    metrics,
-                    attrs,
-                    &[],
-                    frame.gutter_text,
-                    (frame.gutter_width - frame.font_size * 0.7).max(0.0),
-                    y_top,
-                    None,
-                );
+                let cx = (frame.gutter_width - frame.font_size * 0.42).max(frame.font_size * 0.25);
+                let cy = y_top + frame.line_height * 0.5;
+                let r = (frame.font_size * 0.20).max(3.5);
+                let color = frame.gutter_text.to_normalized_f32();
+                let (p0, p1, p2) = if fold.is_folded {
+                    (
+                        [cx - r * 0.45, cy - r * 0.75],
+                        [cx + r * 0.65, cy],
+                        [cx - r * 0.45, cy + r * 0.75],
+                    )
+                } else {
+                    (
+                        [cx - r * 0.75, cy - r * 0.45],
+                        [cx + r * 0.75, cy - r * 0.45],
+                        [cx, cy + r * 0.65],
+                    )
+                };
+                let base = gutter_fg_vertices.len() as u32;
+                gutter_fg_vertices.push(Vertex {
+                    pos: p0,
+                    uv: [0.0, 0.0],
+                    color,
+                    mode: MODE_SOLID,
+                });
+                gutter_fg_vertices.push(Vertex {
+                    pos: p1,
+                    uv: [0.0, 0.0],
+                    color,
+                    mode: MODE_SOLID,
+                });
+                gutter_fg_vertices.push(Vertex {
+                    pos: p2,
+                    uv: [0.0, 0.0],
+                    color,
+                    mode: MODE_SOLID,
+                });
+                gutter_fg_indices.extend_from_slice(&[base, base + 1, base + 2]);
             }
         }
     }
@@ -1202,15 +1306,83 @@ fn draw_frame(
 
     state.queue.submit(Some(encoder.finish()));
     output.present();
+    let total_content_height = if frame.first_visible_line == 0 {
+        (current_y + frame.scroll_y).max(frame.line_height)
+    } else {
+        (frame.total_lines as f32) * frame.line_height
+    };
+    let snapshot = HitTestSnapshot {
+        lines: frame
+            .lines
+            .iter()
+            .zip(line_layouts.iter())
+            .map(|(line, &(doc_line, y_top, row_count))| HitTestLine {
+                doc_line,
+                y_top,
+                row_count,
+                text: line.text.clone(),
+            })
+            .collect(),
+        text_origin_x,
+        font_size: frame.font_size,
+        line_height: frame.line_height,
+        wrap_width,
+        total_content_height,
+    };
+
     state.vertices = vertices;
     state.indices = indices;
     state.fg_vertices = fg_vertices;
     state.fg_indices = fg_indices;
-    sel_coords
+    (sel_coords, Some(snapshot))
 }
 
 thread_local! {
     static HIT_TEST_FONT_SYSTEM: RefCell<FontSystem> = RefCell::new(create_font_system());
+}
+
+pub fn hit_test_wrapped_line_byte_col(
+    text: &str,
+    font_size: f32,
+    line_height: f32,
+    wrap_width: Option<f32>,
+    target_row: usize,
+    rel_x: f32,
+) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    HIT_TEST_FONT_SYSTEM.with(|fs_cell| {
+        let mut font_system = fs_cell.borrow_mut();
+        let metrics = Metrics::new(font_size.max(8.0), line_height.max(10.0));
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        buffer.set_size(&mut font_system, wrap_width, None);
+        buffer.set_text(
+            &mut font_system,
+            text,
+            Attrs::new().family(Family::Monospace),
+            Shaping::Advanced,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+
+        if let Some(run) = buffer.layout_runs().nth(target_row) {
+            if rel_x <= 0.0 {
+                return run.glyphs.first().map_or(0, |g| g.start);
+            }
+            for glyph in run.glyphs {
+                let mid = glyph.x + glyph.w * 0.5;
+                if rel_x < mid {
+                    return glyph.start;
+                }
+            }
+            return run.glyphs.last().map_or(text.len(), |g| g.end);
+        }
+        if target_row == 0 && rel_x <= 0.0 {
+            0
+        } else {
+            text.len()
+        }
+    })
 }
 
 pub fn hit_test_line_byte_col(

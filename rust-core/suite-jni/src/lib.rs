@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use render_core::{hit_test_line_byte_col, RenderEngine};
+use render_core::{hit_test_wrapped_line_byte_col, RenderEngine};
 use shared_abi::{SuiteEvent, SuiteEventBus};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
@@ -66,12 +66,30 @@ impl EditorSession {
         (self.density * self.font_scale).max(1.0)
     }
 
+    fn max_scroll_y(&self) -> f32 {
+        let eff = self.effective_density();
+        let font_size = 14.0 * eff;
+        let line_height = font_size * 1.45;
+        let visible_lines = self.doc().visible_line_count().max(1);
+        let content_h = if self.doc().soft_wrap() {
+            self.renderer
+                .total_content_height()
+                .unwrap_or_else(|| (visible_lines as f32) * line_height)
+        } else {
+            (visible_lines as f32) * line_height
+        };
+        (content_h + self.bottom_padding_px - self.viewport_height).max(0.0)
+    }
+
     fn render_now(&self) {
-        let frame = self.doc().build_render_frame(
+        let start_row = if self.doc().soft_wrap() { Some(0) } else { None };
+        let frame = self.doc().build_render_frame_with_range(
             self.scroll_x,
             self.scroll_y,
             self.viewport_height,
             self.effective_density(),
+            start_row,
+            Some(self.max_scroll_y()),
         );
         self.renderer.submit_frame(frame);
     }
@@ -102,17 +120,17 @@ impl EditorSession {
     fn clamp_scroll(&mut self) {
         let eff = self.effective_density();
         let font_size = 14.0 * eff;
-        let line_height = font_size * 1.45;
         let doc_lines = self.doc().line_count().max(1);
-        let visible_lines = self.doc().visible_line_count().max(1);
         let digits = doc_lines.to_string().len().max(2) as f32;
         let gutter_width = (digits + 2.5) * (font_size * 0.62);
         let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(0.0);
         let max_line_w = (self.doc().max_line_chars() as f32) * (font_size * 0.62);
-        let max_scroll_x = (max_line_w - text_viewport_w).max(0.0);
-        let max_scroll_y =
-            ((visible_lines as f32) * line_height + self.bottom_padding_px - self.viewport_height)
-                .max(0.0);
+        let max_scroll_x = if self.doc().soft_wrap() {
+            0.0
+        } else {
+            (max_line_w - text_viewport_w).max(0.0)
+        };
+        let max_scroll_y = self.max_scroll_y();
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
     }
@@ -1375,6 +1393,9 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
 }
 
 fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (usize, usize) {
+    if let Some(pos) = session.renderer.hit_test(x, y) {
+        return pos;
+    }
     let eff = session.effective_density();
     let font_size = 14.0 * eff;
     let line_height = font_size * 1.45;
@@ -1387,14 +1408,15 @@ fn screen_coords_to_line_byte_col(session: &EditorSession, x: f32, y: f32) -> (u
     let text_origin_x = frame.gutter_width + (font_size * 0.5);
     let visual_row = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
     let target_line = session.doc().visual_row_to_doc_line(visual_row);
-    let rel_x = (x + session.scroll_x - text_origin_x).max(0.0);
+    let effective_scroll_x = if frame.soft_wrap { 0.0 } else { session.scroll_x };
+    let rel_x = (x + effective_scroll_x - text_origin_x).max(0.0);
     let line_text = frame
         .lines
         .iter()
         .find(|l| l.line_number == target_line + 1)
         .map(|l| l.text.as_str())
         .unwrap_or("");
-    let byte_col = hit_test_line_byte_col(line_text, font_size, line_height, rel_x);
+    let byte_col = hit_test_wrapped_line_byte_col(line_text, font_size, line_height, None, 0, rel_x);
     (target_line, byte_col)
 }
 

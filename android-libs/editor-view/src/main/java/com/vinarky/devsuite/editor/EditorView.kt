@@ -78,6 +78,9 @@ class EditorView @JvmOverloads constructor(
                 if (!scroller.isFinished) {
                     scroller.abortAnimation()
                 }
+                if (!hasFocus()) {
+                    requestFocus()
+                }
                 return true
             }
 
@@ -549,6 +552,7 @@ class EditorView @JvmOverloads constructor(
     data class CompletionCandidate(
         val label: String,
         val insertText: String = label,
+        val cursorOffset: Int = insertText.length,
     )
 
     fun interface CompletionProvider {
@@ -646,15 +650,19 @@ class EditorView @JvmOverloads constructor(
             isModal = modal
             setOnItemClickListener { _, _, position, _ ->
                 val chosen = merged[position]
+                val cursorBefore = editor.getCursorUtf16()
+                val start = (cursorBefore - prefix.length).coerceAtLeast(0)
                 val ok = if (chosen.insertText.startsWith(prefix)) {
                     val suffix = chosen.insertText.removePrefix(prefix)
                     if (suffix.isNotEmpty()) editor.commitText(suffix) else true
                 } else {
-                    val cursor = editor.getCursorUtf16()
-                    val start = (cursor - prefix.length).coerceAtLeast(0)
-                    editor.replaceUtf16(start, cursor, chosen.insertText)
+                    editor.replaceUtf16(start, cursorBefore, chosen.insertText)
                 }
-                if (ok) notifyTextChanged()
+                if (ok) {
+                    val targetCursor = start + chosen.cursorOffset.coerceIn(0, chosen.insertText.length)
+                    editor.setSelectionUtf16(targetCursor, targetCursor)
+                    notifyTextChanged()
+                }
                 dismiss()
                 activeAutocompletePopup = null
             }
@@ -857,6 +865,10 @@ class EditorView @JvmOverloads constructor(
 
     private inner class NativeInputConnection : BaseInputConnection(this, true) {
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (!hasFocus()) {
+                requestFocus()
+                editor.setFocused(true)
+            }
             val committed = text?.toString().orEmpty()
             dismissActionMode()
             val ok = if (composingStartUtf16 >= 0 && composingEndUtf16 >= composingStartUtf16) {
