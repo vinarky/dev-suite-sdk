@@ -586,9 +586,9 @@ class EditorView @JvmOverloads constructor(
 
     fun getText(): String = editor.getText()
 
-    fun getScrollY(): Float = editor.getScrollY()
+    fun getEditorScrollY(): Float = editor.getScrollY()
 
-    fun setScrollY(y: Float) {
+    fun setEditorScrollY(y: Float) {
         editor.setScrollY(y)
     }
 
