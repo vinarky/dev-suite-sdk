@@ -1,0 +1,11 @@
+[package]
+name = "pack-toml"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tree_sitter_toml"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter-toml-ng = "0.7.0"
