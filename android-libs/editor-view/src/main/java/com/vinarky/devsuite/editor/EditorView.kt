@@ -546,9 +546,42 @@ class EditorView @JvmOverloads constructor(
         editor.clearDiagnostics()
     }
 
+    private var onTextChangedListener: (() -> Unit)? = null
+
+    fun setOnTextChangedListener(listener: (() -> Unit)?) {
+        onTextChangedListener = listener
+    }
+
+    private fun notifyTextChanged() {
+        onTextChangedListener?.invoke()
+    }
+
+    fun getText(): String = editor.getText()
+
+    fun setTextSizeSp(sp: Float) {
+        editor.setFontScale((sp / 14f).coerceIn(0.5f, 3.0f))
+    }
+
+    fun insertTextAtCursor(text: String): Boolean {
+        clearComposingRange()
+        val ok = editor.commitText(text)
+        if (ok) notifyTextChanged()
+        return ok
+    }
+
+    fun findNext(pattern: String, useRegex: Boolean = false): Boolean {
+        clearComposingRange()
+        return editor.findNext(pattern, useRegex, forward = true)
+    }
+
+    fun findPrev(pattern: String, useRegex: Boolean = false): Boolean {
+        clearComposingRange()
+        return editor.findNext(pattern, useRegex, forward = false)
+    }
+
     fun showAutocompletePopup(): Boolean {
         val before = editor.getTextBeforeCursor(64)
-        val prefix = before.takeLastWhile { it.isLetterOrDigit() || it == '_' }
+        val prefix = before.takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '\\' }
         val items = editor.getCompletions(prefix)
         if (items.isEmpty()) return false
         val popup = ListPopupWindow(context).apply {
@@ -559,8 +592,8 @@ class EditorView @JvmOverloads constructor(
             setOnItemClickListener { _, _, position, _ ->
                 val chosen = items[position]
                 val suffix = chosen.removePrefix(prefix)
-                if (suffix.isNotEmpty()) {
-                    editor.commitText(suffix)
+                if (suffix.isNotEmpty() && editor.commitText(suffix)) {
+                    notifyTextChanged()
                 }
                 dismiss()
             }
@@ -588,7 +621,9 @@ class EditorView @JvmOverloads constructor(
         if (!copySelection()) return false
         clearComposingRange()
         dismissActionMode()
-        return editor.commitText("")
+        val ok = editor.commitText("")
+        if (ok) notifyTextChanged()
+        return ok
     }
 
     fun pasteFromClipboard(): Boolean {
@@ -602,12 +637,16 @@ class EditorView @JvmOverloads constructor(
             ?: return false
         clearComposingRange()
         dismissActionMode()
-        return editor.commitText(text)
+        val ok = editor.commitText(text)
+        if (ok) notifyTextChanged()
+        return ok
     }
 
     fun replaceAll(pattern: String, replacement: String, useRegex: Boolean = false): Int {
         clearComposingRange()
-        return editor.replaceAll(pattern, replacement, useRegex)
+        val count = editor.replaceAll(pattern, replacement, useRegex)
+        if (count > 0) notifyTextChanged()
+        return count
     }
 
     fun setLanguage(languageName: String): Boolean {
@@ -637,17 +676,23 @@ class EditorView @JvmOverloads constructor(
 
     fun replaceText(startUtf16: Int, endUtf16: Int, replacement: String): Boolean {
         clearComposingRange()
-        return editor.replaceUtf16(startUtf16, endUtf16, replacement)
+        val ok = editor.replaceUtf16(startUtf16, endUtf16, replacement)
+        if (ok) notifyTextChanged()
+        return ok
     }
 
     fun undo(): Boolean {
         clearComposingRange()
-        return editor.undo()
+        val ok = editor.undo()
+        if (ok) notifyTextChanged()
+        return ok
     }
 
     fun redo(): Boolean {
         clearComposingRange()
-        return editor.redo()
+        val ok = editor.redo()
+        if (ok) notifyTextChanged()
+        return ok
     }
 
     override fun close() {
@@ -728,7 +773,7 @@ class EditorView @JvmOverloads constructor(
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val committed = text?.toString().orEmpty()
             dismissActionMode()
-            return if (composingStartUtf16 >= 0 && composingEndUtf16 >= composingStartUtf16) {
+            val ok = if (composingStartUtf16 >= 0 && composingEndUtf16 >= composingStartUtf16) {
                 val start = composingStartUtf16
                 val end = composingEndUtf16
                 clearComposingRange()
@@ -737,6 +782,8 @@ class EditorView @JvmOverloads constructor(
                 clearComposingRange()
                 editor.commitText(committed)
             }
+            if (ok) notifyTextChanged()
+            return ok
         }
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
@@ -750,6 +797,7 @@ class EditorView @JvmOverloads constructor(
                 composingStartUtf16 = start
                 composingEndUtf16 = start + composing.length
             }
+            notifyTextChanged()
             return true
         }
 
@@ -760,10 +808,12 @@ class EditorView @JvmOverloads constructor(
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             clearComposingRange()
-            return editor.deleteSurroundingUtf16(
+            val ok = editor.deleteSurroundingUtf16(
                 beforeLength.coerceAtLeast(0),
                 afterLength.coerceAtLeast(0),
             )
+            if (ok) notifyTextChanged()
+            return ok
         }
 
         override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence =

@@ -1470,6 +1470,42 @@ impl EditorDocument {
         Ok(count)
     }
 
+    pub fn find_next_and_select(
+        &mut self,
+        pattern: &str,
+        use_regex: bool,
+        forward: bool,
+    ) -> Result<bool, DocumentError> {
+        let matches = self.find_all(pattern, use_regex)?;
+        if matches.is_empty() {
+            return Ok(false);
+        }
+        let cursor = self.cursor_byte();
+        let chosen = if forward {
+            matches
+                .iter()
+                .copied()
+                .find(|&(start, _)| start >= cursor)
+                .or_else(|| matches.first().copied())
+        } else {
+            let anchor = self.selection_bytes().map(|(s, _)| s).unwrap_or(cursor);
+            matches
+                .iter()
+                .copied()
+                .rev()
+                .find(|&(start, _)| start < anchor)
+                .or_else(|| matches.last().copied())
+        };
+        let Some((start_byte, end_byte)) = chosen else {
+            return Ok(false);
+        };
+        let content = self.text();
+        let start_utf16 = content[..start_byte].encode_utf16().count();
+        let end_utf16 = content[..end_byte].encode_utf16().count();
+        self.set_selection_utf16(start_utf16, end_utf16)?;
+        Ok(true)
+    }
+
     pub fn find_matching_bracket(&self) -> Option<usize> {
         self.find_matching_bracket_pair().map(|(_, match_pos)| match_pos)
     }

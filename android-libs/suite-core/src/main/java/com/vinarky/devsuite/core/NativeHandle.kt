@@ -18,7 +18,9 @@ object EditorLanguageRegistry {
             "css" -> "css"
             "js", "mjs", "cjs" -> "javascript"
             "ts", "tsx" -> "typescript"
-            "tex" -> "latex"
+            "tex", "sty", "cls", "ltx" -> "latex"
+            "bib" -> "bibtex"
+            "toml" -> "toml"
             "m" -> "matlab"
             "r" -> "r"
             else -> "plaintext"
@@ -281,6 +283,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun getText(): String {
+        val ptr = pointer
+        return if (ptr == 0L) "" else nativeGetText(ptr).orEmpty()
+    }
+
+    @Synchronized
+    fun findNext(pattern: String, useRegex: Boolean = false, forward: Boolean = true): Boolean {
+        val ptr = pointer
+        return ptr != 0L && nativeFindNext(ptr, pattern, useRegex, forward)
+    }
+
+    @Synchronized
     fun getSelectedText(): String {
         val handle = pointer
         return if (handle == 0L) "" else nativeGetSelectedText(handle).orEmpty()
@@ -421,6 +435,13 @@ class EditorNativeHandle private constructor() : NativeHandle {
     ): Boolean
     private external fun nativeGetTextBeforeCursor(pointer: Long, maxChars: Int): String?
     private external fun nativeGetTextAfterCursor(pointer: Long, maxChars: Int): String?
+    private external fun nativeGetText(pointer: Long): String?
+    private external fun nativeFindNext(
+        pointer: Long,
+        pattern: String,
+        useRegex: Boolean,
+        forward: Boolean,
+    ): Boolean
     private external fun nativeGetSelectedText(pointer: Long): String?
     private external fun nativeScrollBy(pointer: Long, dx: Float, dy: Float)
     private external fun nativeTapAt(pointer: Long, x: Float, y: Float)

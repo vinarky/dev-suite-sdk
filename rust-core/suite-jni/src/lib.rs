@@ -1002,6 +1002,52 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetText(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(text) = with_session(pointer, |session| session.doc_mut().text()) else {
+            return std::ptr::null_mut();
+        };
+        new_jstring(&env, &text)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeFindNext(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    pattern: JString,
+    use_regex: jboolean,
+    forward: jboolean,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(pattern) = java_string(&env, &pattern) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session
+                .doc_mut()
+                .find_next_and_select(&pattern, use_regex == JNI_TRUE, forward == JNI_TRUE)
+                .unwrap_or(false);
+            if ok {
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
 pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetSelectedText(
     env: JNIEnv,
     _this: JObject,
