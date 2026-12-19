@@ -546,17 +546,55 @@ class EditorView @JvmOverloads constructor(
         editor.clearDiagnostics()
     }
 
+    data class CompletionCandidate(
+        val label: String,
+        val insertText: String = label,
+    )
+
+    fun interface CompletionProvider {
+        fun getCompletions(prefix: String): List<CompletionCandidate>
+    }
+
     private var onTextChangedListener: (() -> Unit)? = null
+    private var completionProvider: CompletionProvider? = null
+    private var activeAutocompletePopup: ListPopupWindow? = null
 
     fun setOnTextChangedListener(listener: (() -> Unit)?) {
         onTextChangedListener = listener
     }
 
+    fun setCompletionProvider(provider: CompletionProvider?) {
+        completionProvider = provider
+    }
+
     private fun notifyTextChanged() {
         onTextChangedListener?.invoke()
+        maybeAutoTriggerAutocomplete()
+    }
+
+    private fun maybeAutoTriggerAutocomplete() {
+        if (completionProvider == null) return
+        val before = editor.getTextBeforeCursor(32)
+        val prefix = before.takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '\\' }
+        if (prefix.startsWith("\\") && prefix.length >= 2) {
+            showAutocompletePopup(modal = false)
+        } else {
+            activeAutocompletePopup?.dismiss()
+            activeAutocompletePopup = null
+        }
     }
 
     fun getText(): String = editor.getText()
+
+    fun getScrollY(): Float = editor.getScrollY()
+
+    fun setScrollY(y: Float) {
+        editor.setScrollY(y)
+    }
+
+    fun setBottomPaddingPx(bottomPx: Float) {
+        editor.setBottomPaddingPx(bottomPx)
+    }
 
     fun setTextSizeSp(sp: Float) {
         editor.setFontScale((sp / 14f).coerceIn(0.5f, 3.0f))
@@ -579,25 +617,49 @@ class EditorView @JvmOverloads constructor(
         return editor.findNext(pattern, useRegex, forward = false)
     }
 
-    fun showAutocompletePopup(): Boolean {
+    fun countMatches(pattern: String, useRegex: Boolean = false): Int {
+        return editor.countMatches(pattern, useRegex)
+    }
+
+    fun clearSearch() {
+        val cursor = editor.getCursorUtf16()
+        editor.setSelectionUtf16(cursor, cursor)
+    }
+
+    fun showAutocompletePopup(modal: Boolean = true): Boolean {
         val before = editor.getTextBeforeCursor(64)
         val prefix = before.takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '\\' }
-        val items = editor.getCompletions(prefix)
-        if (items.isEmpty()) return false
+        val customItems = completionProvider?.getCompletions(prefix).orEmpty()
+        val nativeItems = editor.getCompletions(prefix).map { CompletionCandidate(it, it) }
+        val merged = (customItems + nativeItems).distinctBy { it.label }
+        if (merged.isEmpty()) {
+            activeAutocompletePopup?.dismiss()
+            activeAutocompletePopup = null
+            return false
+        }
+        activeAutocompletePopup?.dismiss()
+        val labels = merged.map { it.label }
         val popup = ListPopupWindow(context).apply {
             anchorView = this@EditorView
-            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
+            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, labels))
             width = (this@EditorView.width * 0.65f).toInt().coerceAtLeast(320)
-            isModal = true
+            isModal = modal
             setOnItemClickListener { _, _, position, _ ->
-                val chosen = items[position]
-                val suffix = chosen.removePrefix(prefix)
-                if (suffix.isNotEmpty() && editor.commitText(suffix)) {
-                    notifyTextChanged()
+                val chosen = merged[position]
+                val ok = if (chosen.insertText.startsWith(prefix)) {
+                    val suffix = chosen.insertText.removePrefix(prefix)
+                    if (suffix.isNotEmpty()) editor.commitText(suffix) else true
+                } else {
+                    val cursor = editor.getCursorUtf16()
+                    val start = (cursor - prefix.length).coerceAtLeast(0)
+                    editor.replaceUtf16(start, cursor, chosen.insertText)
                 }
+                if (ok) notifyTextChanged()
                 dismiss()
+                activeAutocompletePopup = null
             }
         }
+        activeAutocompletePopup = popup
         popup.show()
         return true
     }

@@ -295,6 +295,30 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun countMatches(pattern: String, useRegex: Boolean = false): Int {
+        val ptr = pointer
+        return if (ptr == 0L) 0 else nativeCountMatches(ptr, pattern, useRegex)
+    }
+
+    @Synchronized
+    fun getScrollY(): Float {
+        val ptr = pointer
+        return if (ptr == 0L) 0f else nativeGetScrollY(ptr)
+    }
+
+    @Synchronized
+    fun setScrollY(y: Float) {
+        val ptr = pointer
+        if (ptr != 0L) nativeSetScrollY(ptr, y)
+    }
+
+    @Synchronized
+    fun setBottomPaddingPx(bottomPx: Float) {
+        val ptr = pointer
+        if (ptr != 0L) nativeSetBottomPaddingPx(ptr, bottomPx)
+    }
+
+    @Synchronized
     fun getSelectedText(): String {
         val handle = pointer
         return if (handle == 0L) "" else nativeGetSelectedText(handle).orEmpty()
@@ -442,6 +466,14 @@ class EditorNativeHandle private constructor() : NativeHandle {
         useRegex: Boolean,
         forward: Boolean,
     ): Boolean
+    private external fun nativeCountMatches(
+        pointer: Long,
+        pattern: String,
+        useRegex: Boolean,
+    ): Int
+    private external fun nativeGetScrollY(pointer: Long): Float
+    private external fun nativeSetScrollY(pointer: Long, y: Float)
+    private external fun nativeSetBottomPaddingPx(pointer: Long, bottomPx: Float)
     private external fun nativeGetSelectedText(pointer: Long): String?
     private external fun nativeScrollBy(pointer: Long, dx: Float, dy: Float)
     private external fun nativeTapAt(pointer: Long, x: Float, y: Float)

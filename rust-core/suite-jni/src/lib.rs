@@ -28,6 +28,7 @@ struct EditorSession {
     viewport_height: f32,
     density: f32,
     font_scale: f32,
+    bottom_padding_px: f32,
     is_focused: bool,
 }
 
@@ -44,6 +45,7 @@ impl EditorSession {
             viewport_height: 1920.0,
             density: 2.0,
             font_scale: 1.0,
+            bottom_padding_px: 0.0,
             is_focused: false,
         })
     }
@@ -108,7 +110,9 @@ impl EditorSession {
         let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(0.0);
         let max_line_w = (self.doc().max_line_chars() as f32) * (font_size * 0.62);
         let max_scroll_x = (max_line_w - text_viewport_w).max(0.0);
-        let max_scroll_y = ((visible_lines as f32) * line_height - self.viewport_height).max(0.0);
+        let max_scroll_y =
+            ((visible_lines as f32) * line_height + self.bottom_padding_px - self.viewport_height)
+                .max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
     }
@@ -1044,6 +1048,78 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeF
         .map_or(JNI_FALSE, |_| JNI_TRUE)
     }))
     .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCountMatches(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    pattern: JString,
+    use_regex: jboolean,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(pattern) = java_string(&env, &pattern) else {
+            return 0;
+        };
+        with_session(pointer, |session| {
+            session
+                .doc()
+                .find_all(&pattern, use_regex == JNI_TRUE)
+                .map(|m| m.len().min(i32::MAX as usize) as jint)
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetScrollY(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jfloat {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| session.scroll_y).unwrap_or(0.0)
+    }))
+    .unwrap_or(0.0)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetScrollY(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    y: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.scroll_y = y.max(0.0);
+            session.clamp_scroll();
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetBottomPaddingPx(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    bottom_px: jfloat,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.bottom_padding_px = bottom_px.max(0.0);
+            session.clamp_scroll();
+            session.render_now();
+        });
+    }));
 }
 
 #[allow(non_snake_case)]
