@@ -277,7 +277,7 @@ impl<'a> PdfDocument<'a> {
                     continue;
                 }
             }
-            rects.push(*r);
+            rects.push(r.clone());
         }
 
         Ok((selected_text.trim().to_string(), rects))
