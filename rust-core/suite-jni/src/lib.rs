@@ -169,7 +169,7 @@ impl EditorSession {
                 cursor_char_byte -= 1;
             }
 
-            let visual_row = if frame.word_wrap {
+            let visual_row = if frame.soft_wrap {
                 self.ensure_wrap_prefix();
                 let visible = self.doc().visible_line_indices();
                 let base_row = match visible.binary_search(&cursor_line) {
