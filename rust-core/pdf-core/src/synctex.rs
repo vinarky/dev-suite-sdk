@@ -82,18 +82,20 @@ impl SyncTexIndex {
             if line.is_empty() {
                 continue;
             }
+            if let Some(rest) = line.strip_prefix("Input:") {
+                if let Some((id_str, path)) = rest.split_once(':') {
+                    if let Ok(id) = id_str.parse::<u32>() {
+                        index.inputs.insert(id, path.to_owned());
+                    }
+                }
+                continue;
+            }
             if !in_content {
                 if line == "Content:" {
                     in_content = true;
                     continue;
                 }
-                if let Some(rest) = line.strip_prefix("Input:") {
-                    if let Some((id_str, path)) = rest.split_once(':') {
-                        if let Ok(id) = id_str.parse::<u32>() {
-                            index.inputs.insert(id, path.to_owned());
-                        }
-                    }
-                } else if let Some(val) = line.strip_prefix("Unit:") {
+                if let Some(val) = line.strip_prefix("Unit:") {
                     if let Ok(v) = val.trim().parse::<f64>() {
                         if v > 0.0 {
                             index.unit = v;
