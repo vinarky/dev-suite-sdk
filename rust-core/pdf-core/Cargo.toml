@@ -1,0 +1,8 @@
+[package]
+name = "pdf-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+flate2 = "1"
+pdfium-render = { version = "0.8", default-features = false, features = ["pdfium_latest", "thread_safe"] }

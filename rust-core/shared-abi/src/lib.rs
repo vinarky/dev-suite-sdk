@@ -113,6 +113,9 @@ pub struct RenderFrame {
     pub soft_wrap: bool,
     pub diagnostics: Vec<DiagnosticSpan>,
     pub folds: Vec<FoldIndicator>,
+    pub matching_brackets: Vec<(usize, usize)>,
+    pub search_highlights: Vec<(usize, usize, usize)>,
+    pub content_y_offset: Option<f32>,
     pub background: RgbaColor,
     pub gutter_background: RgbaColor,
     pub gutter_text: RgbaColor,
@@ -142,6 +145,9 @@ impl Default for RenderFrame {
             soft_wrap: false,
             diagnostics: Vec::new(),
             folds: Vec::new(),
+            matching_brackets: Vec::new(),
+            search_highlights: Vec::new(),
+            content_y_offset: None,
             background: theme.background,
             gutter_background: theme.gutter_background,
             gutter_text: theme.gutter_text,
@@ -190,6 +196,26 @@ impl SuiteTheme {
             function: RgbaColor::new(97, 175, 239, 255),
             type_name: RgbaColor::new(229, 192, 123, 255),
             operator: RgbaColor::new(86, 182, 194, 255),
+        }
+    }
+
+    pub const fn one_light() -> Self {
+        Self {
+            background: RgbaColor::new(250, 250, 250, 255),
+            gutter_background: RgbaColor::new(250, 250, 250, 255),
+            gutter_text: RgbaColor::new(110, 119, 129, 255),
+            foreground: RgbaColor::new(36, 41, 47, 255),
+            cursor: RgbaColor::new(0, 105, 92, 255),
+            selection: RgbaColor::new(0, 105, 92, 72),
+            active_line_bg: RgbaColor::new(0, 0, 0, 12),
+            keyword: RgbaColor::new(207, 34, 46, 255),
+            string: RgbaColor::new(10, 48, 105, 255),
+            number: RgbaColor::new(5, 80, 174, 255),
+            constant: RgbaColor::new(5, 80, 174, 255),
+            comment: RgbaColor::new(110, 119, 129, 255),
+            function: RgbaColor::new(130, 80, 223, 255),
+            type_name: RgbaColor::new(17, 99, 41, 255),
+            operator: RgbaColor::new(149, 56, 0, 255),
         }
     }
 

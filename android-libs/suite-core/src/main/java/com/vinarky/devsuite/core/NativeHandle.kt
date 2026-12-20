@@ -18,7 +18,9 @@ object EditorLanguageRegistry {
             "css" -> "css"
             "js", "mjs", "cjs" -> "javascript"
             "ts", "tsx" -> "typescript"
-            "tex" -> "latex"
+            "tex", "sty", "cls", "ltx" -> "latex"
+            "bib" -> "bibtex"
+            "toml" -> "toml"
             "m" -> "matlab"
             "r" -> "r"
             else -> "plaintext"
@@ -96,9 +98,51 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun toggleFoldAtPoint(x: Float, y: Float): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeToggleFoldAtPoint(handle, x, y)
+    }
+
+    @Synchronized
+    fun addFoldRange(startLine: Int, endLine: Int) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeAddFoldRange(handle, startLine, endLine)
+        }
+    }
+
+    @Synchronized
+    fun clearCustomFolds() {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeClearCustomFolds(handle)
+        }
+    }
+
+    @Synchronized
+    fun moveSelectionEndpoint(isStart: Boolean, x: Float, y: Float) {
+        val handle = pointer
+        if (handle != 0L) {
+            nativeMoveSelectionEndpoint(handle, isStart, x, y)
+        }
+    }
+
+    @Synchronized
+    fun getThemeBackgroundArgb(): Int {
+        val handle = pointer
+        return if (handle == 0L) 0xFF282C34.toInt() else nativeGetThemeBackgroundArgb(handle)
+    }
+
+    @Synchronized
     fun getSelectionCoords(): FloatArray {
         val handle = pointer
         return if (handle == 0L) floatArrayOf(0f, 0f, 0f, 0f, 0f) else nativeGetSelectionCoords(handle)
+    }
+
+    @Synchronized
+    fun getCursorScreenRect(): FloatArray {
+        val handle = pointer
+        return if (handle == 0L) floatArrayOf(0f, 0f, 0f, 0f) else nativeGetCursorScreenRect(handle)
     }
 
     @Synchronized
@@ -206,6 +250,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun canUndo(): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeCanUndo(handle)
+    }
+
+    @Synchronized
+    fun canRedo(): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeCanRedo(handle)
+    }
+
+    @Synchronized
     fun undo(): Boolean {
         val handle = pointer
         return handle != 0L && nativeUndo(handle)
@@ -245,6 +301,66 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun getText(): String {
+        val ptr = pointer
+        return if (ptr == 0L) "" else nativeGetText(ptr).orEmpty()
+    }
+
+    @Synchronized
+    fun findNext(pattern: String, useRegex: Boolean = false, forward: Boolean = true): Boolean {
+        val ptr = pointer
+        return ptr != 0L && nativeFindNext(ptr, pattern, useRegex, forward)
+    }
+
+    @Synchronized
+    fun countMatches(pattern: String, useRegex: Boolean = false): Int {
+        val ptr = pointer
+        return if (ptr == 0L) 0 else nativeCountMatches(ptr, pattern, useRegex)
+    }
+
+    @Synchronized
+    fun setSearchQuery(pattern: String, useRegex: Boolean = false) {
+        val ptr = pointer
+        if (ptr != 0L) nativeSetSearchQuery(ptr, pattern, useRegex)
+    }
+
+    @Synchronized
+    fun clearSearchQuery() {
+        val ptr = pointer
+        if (ptr != 0L) nativeClearSearch(ptr)
+    }
+
+    @Synchronized
+    fun getSearchStatus(): IntArray {
+        val ptr = pointer
+        return if (ptr == 0L) intArrayOf(0, 0) else (nativeGetSearchStatus(ptr) ?: intArrayOf(0, 0))
+    }
+
+    @Synchronized
+    fun replaceCurrentMatch(replacement: String): Boolean {
+        val ptr = pointer
+        return ptr != 0L && nativeReplaceCurrentMatch(ptr, replacement)
+    }
+
+    @Synchronized
+    fun getScrollY(): Float {
+        val ptr = pointer
+        return if (ptr == 0L) 0f else nativeGetScrollY(ptr)
+    }
+
+    @Synchronized
+    fun setScrollY(y: Float) {
+        val ptr = pointer
+        if (ptr != 0L) nativeSetScrollY(ptr, y)
+    }
+
+    @Synchronized
+    fun setBottomPaddingPx(bottomPx: Float) {
+        val ptr = pointer
+        if (ptr != 0L) nativeSetBottomPaddingPx(ptr, bottomPx)
+    }
+
+    @Synchronized
     fun getSelectedText(): String {
         val handle = pointer
         return if (handle == 0L) "" else nativeGetSelectedText(handle).orEmpty()
@@ -256,6 +372,48 @@ class EditorNativeHandle private constructor() : NativeHandle {
         if (handle != 0L) {
             nativeScrollBy(handle, dx, dy)
         }
+    }
+
+    @Synchronized
+    fun loadFontBytes(bytes: ByteArray): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeLoadFontBytes(handle, bytes)
+    }
+
+    @Synchronized
+    fun goToLine(lineZeroBased: Int): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeGoToLine(handle, lineZeroBased)
+    }
+
+    @Synchronized
+    fun getCursorLineCol(): IntArray {
+        val handle = pointer
+        return if (handle == 0L) intArrayOf(0, 0) else (nativeGetCursorLineCol(handle) ?: intArrayOf(0, 0))
+    }
+
+    @Synchronized
+    fun toggleLineComment(prefix: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeToggleLineComment(handle, prefix)
+    }
+
+    @Synchronized
+    fun insertPairedOrWrap(open: String, close: String): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeInsertPairedOrWrap(handle, open, close)
+    }
+
+    @Synchronized
+    fun getOutlineJson(): String {
+        val handle = pointer
+        return if (handle == 0L) "[]" else nativeGetOutlineJson(handle) ?: "[]"
+    }
+
+    @Synchronized
+    fun getLabelsJson(): String {
+        val handle = pointer
+        return if (handle == 0L) "[]" else nativeGetLabelsJson(handle) ?: "[]"
     }
 
     @Synchronized
@@ -324,7 +482,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
     private external fun nativeSetFontScale(pointer: Long, scale: Float)
     private external fun nativeSetSoftWrap(pointer: Long, enabled: Boolean)
     private external fun nativeToggleFoldAtLine(pointer: Long, line: Int): Boolean
+    private external fun nativeToggleFoldAtPoint(pointer: Long, x: Float, y: Float): Boolean
+    private external fun nativeAddFoldRange(pointer: Long, startLine: Int, endLine: Int)
+    private external fun nativeClearCustomFolds(pointer: Long)
+    private external fun nativeMoveSelectionEndpoint(
+        pointer: Long,
+        isStart: Boolean,
+        x: Float,
+        y: Float,
+    )
+    private external fun nativeGetThemeBackgroundArgb(pointer: Long): Int
     private external fun nativeGetSelectionCoords(pointer: Long): FloatArray
+    private external fun nativeGetCursorScreenRect(pointer: Long): FloatArray
     private external fun nativeGetCompletions(pointer: Long, prefix: String): String?
     private external fun nativeSetDiagnostic(
         pointer: Long,
@@ -365,6 +534,8 @@ class EditorNativeHandle private constructor() : NativeHandle {
         beforeUtf16: Int,
         afterUtf16: Int,
     ): Boolean
+    private external fun nativeCanUndo(pointer: Long): Boolean
+    private external fun nativeCanRedo(pointer: Long): Boolean
     private external fun nativeUndo(pointer: Long): Boolean
     private external fun nativeRedo(pointer: Long): Boolean
     private external fun nativeGetCursorUtf16(pointer: Long): Int
@@ -375,8 +546,38 @@ class EditorNativeHandle private constructor() : NativeHandle {
     ): Boolean
     private external fun nativeGetTextBeforeCursor(pointer: Long, maxChars: Int): String?
     private external fun nativeGetTextAfterCursor(pointer: Long, maxChars: Int): String?
+    private external fun nativeGetText(pointer: Long): String?
+    private external fun nativeFindNext(
+        pointer: Long,
+        pattern: String,
+        useRegex: Boolean,
+        forward: Boolean,
+    ): Boolean
+    private external fun nativeCountMatches(
+        pointer: Long,
+        pattern: String,
+        useRegex: Boolean,
+    ): Int
+    private external fun nativeSetSearchQuery(
+        pointer: Long,
+        pattern: String,
+        useRegex: Boolean,
+    )
+    private external fun nativeClearSearch(pointer: Long)
+    private external fun nativeGetSearchStatus(pointer: Long): IntArray?
+    private external fun nativeReplaceCurrentMatch(pointer: Long, replacement: String): Boolean
+    private external fun nativeGetScrollY(pointer: Long): Float
+    private external fun nativeSetScrollY(pointer: Long, y: Float)
+    private external fun nativeSetBottomPaddingPx(pointer: Long, bottomPx: Float)
     private external fun nativeGetSelectedText(pointer: Long): String?
     private external fun nativeScrollBy(pointer: Long, dx: Float, dy: Float)
+    private external fun nativeLoadFontBytes(pointer: Long, bytes: ByteArray): Boolean
+    private external fun nativeGoToLine(pointer: Long, line: Int): Boolean
+    private external fun nativeGetCursorLineCol(pointer: Long): IntArray?
+    private external fun nativeToggleLineComment(pointer: Long, prefix: String): Boolean
+    private external fun nativeInsertPairedOrWrap(pointer: Long, open: String, close: String): Boolean
+    private external fun nativeGetOutlineJson(pointer: Long): String?
+    private external fun nativeGetLabelsJson(pointer: Long): String?
     private external fun nativeTapAt(pointer: Long, x: Float, y: Float)
     private external fun nativeMoveCursor(pointer: Long, direction: Int, extendSelection: Boolean)
     private external fun nativeSelectAll(pointer: Long)

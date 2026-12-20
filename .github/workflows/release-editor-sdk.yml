@@ -1,0 +1,108 @@
+name: Release Editor SDK Bundle
+
+on:
+  push:
+    tags:
+      - "editor-sdk-*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name"
+        required: true
+        default: "editor-sdk-v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Install Android NDK (r26d)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/26.3.11579264" >> "$GITHUB_ENV"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build suite-jni (arm64-v8a)
+        working-directory: rust-core
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: cargo ndk -t arm64-v8a -o ../android-libs/suite-core/build/generated/jniLibs build -p suite-jni --release
+
+      - name: Build LaTeX/BibTeX/TOML language packs (arm64-v8a)
+        working-directory: language-packs/builder
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: cargo ndk -t arm64-v8a -o ../../dist/jniLibs build -p pack-latex -p pack-bibtex -p pack-toml --release
+
+      - name: Download prebuilt PDFium (arm64-v8a)
+        run: |
+          mkdir -p /tmp/pdfium dist/jniLibs/arm64-v8a
+          curl -fSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-android-arm64.tgz" -o /tmp/pdfium/pdfium.tgz
+          tar -xzf /tmp/pdfium/pdfium.tgz -C /tmp/pdfium
+          cp /tmp/pdfium/lib/libpdfium.so dist/jniLibs/arm64-v8a/libpdfium.so
+          ls -lh dist/jniLibs/arm64-v8a/libpdfium.so
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build release AARs (suite-core, editor-view)
+        working-directory: android-libs
+        run: ./gradlew :suite-core:assembleRelease :editor-view:assembleRelease
+
+      - name: Package dev-suite-editor-sdk-arm64.tar.gz
+        run: |
+          mkdir -p bundle/aars bundle/jniLibs/arm64-v8a bundle/assets/language-packs
+          cp android-libs/suite-core/build/outputs/aar/suite-core-release.aar bundle/aars/
+          cp android-libs/editor-view/build/outputs/aar/editor-view-release.aar bundle/aars/
+          cp dist/jniLibs/arm64-v8a/libtree_sitter_latex.so bundle/jniLibs/arm64-v8a/
+          cp dist/jniLibs/arm64-v8a/libtree_sitter_bibtex.so bundle/jniLibs/arm64-v8a/
+          cp dist/jniLibs/arm64-v8a/libtree_sitter_toml.so bundle/jniLibs/arm64-v8a/
+          cp dist/jniLibs/arm64-v8a/libpdfium.so bundle/jniLibs/arm64-v8a/
+          cp -r android-libs/sample-ide/src/main/assets/language-packs/latex bundle/assets/language-packs/
+          cp -r android-libs/sample-ide/src/main/assets/language-packs/bibtex bundle/assets/language-packs/
+          cp -r android-libs/sample-ide/src/main/assets/language-packs/toml bundle/assets/language-packs/
+          tar -czf dev-suite-editor-sdk-arm64.tar.gz -C bundle .
+          ls -lh dev-suite-editor-sdk-arm64.tar.gz
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dev-suite-editor-sdk-arm64.tar.gz --clobber
+          else
+            gh release create "$TAG" dev-suite-editor-sdk-arm64.tar.gz \
+              --target "${{ github.sha }}" \
+              --title "Editor SDK $TAG" \
+              --notes "Prebuilt suite-core, editor-view AARs and arm64-v8a LaTeX/BibTeX/TOML language packs for MobileLaTeX-Android."
+          fi

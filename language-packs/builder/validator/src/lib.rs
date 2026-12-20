@@ -10,17 +10,20 @@ mod tests {
 
     #[test]
     fn all_bundled_highlight_queries_compile_against_grammars() {
-        let packs: [(&str, Language); 10] = [
+        let packs: [(&str, Language); 13] = [
             ("bash", tree_sitter_bash::LANGUAGE.into()),
+            ("bibtex", tree_sitter_bibtex::LANGUAGE.into()),
             ("c", tree_sitter_c::LANGUAGE.into()),
             ("css", tree_sitter_css::LANGUAGE.into()),
             ("html", tree_sitter_html::LANGUAGE.into()),
             ("java", tree_sitter_java::LANGUAGE.into()),
             ("javascript", tree_sitter_javascript::LANGUAGE.into()),
             ("json", tree_sitter_json::LANGUAGE.into()),
+            ("latex", unsafe { Language::from_raw(pack_latex::devsuite_tree_sitter_latex() as *const _) }),
             ("python", tree_sitter_python::LANGUAGE.into()),
             ("r", tree_sitter_r::LANGUAGE.into()),
             ("rust", tree_sitter_rust::LANGUAGE.into()),
+            ("toml", tree_sitter_toml_ng::LANGUAGE.into()),
         ];
 
         let base = assets_pack_dir();
