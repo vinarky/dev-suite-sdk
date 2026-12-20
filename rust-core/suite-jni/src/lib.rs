@@ -1,4 +1,5 @@
 use core::ffi::c_void;
+mod pdf_jni;
 use editor_core::{DiagnosticSpan, EditorDocument, EditorManager, LanguageSpec, SuiteTheme};
 use std::path::{Path, PathBuf};
 use jni::objects::{JByteArray, JObject, JString};
