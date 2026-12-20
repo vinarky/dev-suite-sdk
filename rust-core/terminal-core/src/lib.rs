@@ -234,6 +234,8 @@ impl TerminalEmulator {
             diagnostics: Vec::new(),
             folds: Vec::new(),
             matching_brackets: Vec::new(),
+            search_highlights: Vec::new(),
+            content_y_offset: None,
             background: self.theme.background,
             gutter_background: self.theme.background,
             gutter_text: self.theme.gutter_text,
