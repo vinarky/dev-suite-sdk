@@ -450,6 +450,7 @@ class EditorView @JvmOverloads constructor(
                 clearComposingRange()
                 dismissActionMode()
                 val ok = editor.deleteSurroundingUtf16(1, 0)
+                if (ok) notifyTextChanged()
                 updateSelectionHandles()
                 return ok
             }
@@ -457,6 +458,7 @@ class EditorView @JvmOverloads constructor(
                 clearComposingRange()
                 dismissActionMode()
                 val ok = editor.commitText("\n")
+                if (ok) notifyTextChanged()
                 updateSelectionHandles()
                 return ok
             }
@@ -464,6 +466,7 @@ class EditorView @JvmOverloads constructor(
                 clearComposingRange()
                 dismissActionMode()
                 val ok = editor.commitText("  ")
+                if (ok) notifyTextChanged()
                 updateSelectionHandles()
                 return ok
             }
@@ -474,6 +477,7 @@ class EditorView @JvmOverloads constructor(
                 clearComposingRange()
                 dismissActionMode()
                 val ok = editor.commitText(String(Character.toChars(unicode)))
+                if (ok) notifyTextChanged()
                 updateSelectionHandles()
                 return ok
             }
@@ -668,6 +672,9 @@ class EditorView @JvmOverloads constructor(
     private var onTextChangedListener: (() -> Unit)? = null
     private var completionProvider: CompletionProvider? = null
     private var activeAutocompletePopup: ListPopupWindow? = null
+    private var activeAutocompleteAdapter: ArrayAdapter<CompletionCandidate>? = null
+    private var activeAutocompleteItems: MutableList<CompletionCandidate> = mutableListOf()
+    private var activeAutocompletePrefix: String = ""
 
     fun setOnTextChangedListener(listener: (() -> Unit)?) {
         onTextChangedListener = listener
@@ -686,13 +693,22 @@ class EditorView @JvmOverloads constructor(
         if (completionProvider == null) return
         val before = editor.getTextBeforeCursor(32)
         val prefix = before.takeLastWhile { it.isLetterOrDigit() || it == '_' || it == '\\' }
-        if (prefix.startsWith("\\") && prefix.length >= 2) {
+        if (prefix.startsWith("\\") && prefix.isNotEmpty()) {
             showAutocompletePopup(modal = false)
         } else {
-            activeAutocompletePopup?.dismiss()
-            activeAutocompletePopup = null
+            dismissAutocompletePopup()
         }
     }
+
+    private fun dismissAutocompletePopup() {
+        activeAutocompletePopup?.dismiss()
+        activeAutocompletePopup = null
+        activeAutocompleteAdapter = null
+        activeAutocompleteItems.clear()
+        activeAutocompletePrefix = ""
+    }
+
+    fun getCursorScreenRect(): FloatArray = editor.getCursorScreenRect()
 
     fun getText(): String = editor.getText()
 
@@ -757,11 +773,9 @@ class EditorView @JvmOverloads constructor(
         val nativeItems = editor.getCompletions(prefix).map { CompletionCandidate(it, it) }
         val merged = (customItems + nativeItems).distinctBy { it.label }
         if (merged.isEmpty()) {
-            activeAutocompletePopup?.dismiss()
-            activeAutocompletePopup = null
+            dismissAutocompletePopup()
             return false
         }
-        activeAutocompletePopup?.dismiss()
         val density = resources.displayMetrics.density
         val bgArgb = editor.getThemeBackgroundArgb()
         val bgLum = (0.299f * android.graphics.Color.red(bgArgb) +
@@ -803,14 +817,26 @@ class EditorView @JvmOverloads constructor(
         val availW = (this@EditorView.width - sideMarginPx * 2).coerceAtLeast((180f * density).toInt())
         val popupW = availW.coerceAtMost(maxPopupW)
 
-        // Position near the cursor line (flip above if space below is smaller than popupH)
-        val lineCol = editor.getCursorLineCol()
-        val curLine = lineCol.getOrElse(0) { 0 }
-        val curByteCol = lineCol.getOrElse(1) { 0 }
+        // Position near the actual rendered caret (falls back to improved approximation)
         val effDensity = (resources.displayMetrics.density * fontScale).coerceAtLeast(1f)
         val fontSizePx = 14f * effDensity
-        val lineHeightPx = fontSizePx * 1.45f
-        val cursorYOnView = curLine * lineHeightPx - editor.getScrollY()
+        val caretRect = editor.getCursorScreenRect()
+        val useNativeCaret = caretRect.size >= 4 && caretRect[0] == 1f && caretRect[3] > 0f
+        val lineHeightPx: Float
+        val cursorYOnView: Float
+        val approxCursorX: Float
+        if (useNativeCaret) {
+            approxCursorX = caretRect[1]
+            cursorYOnView = caretRect[2]
+            lineHeightPx = caretRect[3]
+        } else {
+            val lineCol = editor.getCursorLineCol()
+            val curLine = lineCol.getOrElse(0) { 0 }
+            val charCol = before.substringAfterLast('\n').length
+            lineHeightPx = fontSizePx * 1.45f
+            cursorYOnView = curLine * lineHeightPx - editor.getScrollY()
+            approxCursorX = fontSizePx * 3.5f + charCol * fontSizePx * 0.6f
+        }
         val spaceBelow = this@EditorView.height - (cursorYOnView + lineHeightPx)
         val desiredTop = if (spaceBelow >= popupH + 8f * density || cursorYOnView < popupH) {
             (cursorYOnView + lineHeightPx + 4f * density)
@@ -819,10 +845,25 @@ class EditorView @JvmOverloads constructor(
         }.coerceIn(0f, (this@EditorView.height - popupH).coerceAtLeast(0).toFloat())
         // ListPopupWindow anchors relative to bottom edge of anchorView
         val vOffset = (desiredTop - this@EditorView.height).toInt()
-        val approxCursorX = (fontSizePx * 3.5f + curByteCol * fontSizePx * 0.6f)
         val hOffset = approxCursorX.toInt().coerceIn(sideMarginPx, (this@EditorView.width - popupW - sideMarginPx).coerceAtLeast(sideMarginPx))
 
-        val adapter = object : ArrayAdapter<CompletionCandidate>(context, 0, merged) {
+        activeAutocompletePrefix = prefix
+        val existingPopup = activeAutocompletePopup
+        val existingAdapter = activeAutocompleteAdapter
+        if (existingPopup != null && existingPopup.isShowing && existingAdapter != null) {
+            activeAutocompleteItems.clear()
+            activeAutocompleteItems.addAll(merged)
+            existingAdapter.notifyDataSetChanged()
+            existingPopup.width = popupW
+            existingPopup.height = popupH
+            existingPopup.horizontalOffset = hOffset
+            existingPopup.verticalOffset = vOffset
+            existingPopup.show()
+            return true
+        }
+
+        activeAutocompleteItems = merged.toMutableList()
+        val adapter = object : ArrayAdapter<CompletionCandidate>(context, 0, activeAutocompleteItems) {
             override fun getView(
                 position: Int,
                 convertView: View?,
@@ -893,11 +934,12 @@ class EditorView @JvmOverloads constructor(
             verticalOffset = vOffset
             isModal = modal
             setOnItemClickListener { _, _, position, _ ->
-                val chosen = merged[position]
+                val chosen = activeAutocompleteItems.getOrNull(position) ?: return@setOnItemClickListener
+                val usedPrefix = activeAutocompletePrefix
                 val cursorBefore = editor.getCursorUtf16()
-                val start = (cursorBefore - prefix.length).coerceAtLeast(0)
-                val ok = if (chosen.insertText.startsWith(prefix)) {
-                    val suffix = chosen.insertText.removePrefix(prefix)
+                val start = (cursorBefore - usedPrefix.length).coerceAtLeast(0)
+                val ok = if (chosen.insertText.startsWith(usedPrefix)) {
+                    val suffix = chosen.insertText.removePrefix(usedPrefix)
                     if (suffix.isNotEmpty()) editor.commitText(suffix) else true
                 } else {
                     editor.replaceUtf16(start, cursorBefore, chosen.insertText)
@@ -907,10 +949,10 @@ class EditorView @JvmOverloads constructor(
                     editor.setSelectionUtf16(targetCursor, targetCursor)
                     notifyTextChanged()
                 }
-                dismiss()
-                activeAutocompletePopup = null
+                dismissAutocompletePopup()
             }
         }
+        activeAutocompleteAdapter = adapter
         activeAutocompletePopup = popup
         popup.show()
         return true

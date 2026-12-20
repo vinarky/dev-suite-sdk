@@ -573,6 +573,30 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeG
 
 #[allow(non_snake_case)]
 #[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetCursorScreenRect(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jfloatArray {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let coords = with_session(pointer, |session| session.renderer.selection_coords())?;
+        let values = [
+            if coords.caret_valid { 1.0 } else { 0.0 },
+            coords.caret_x,
+            coords.caret_y,
+            coords.caret_h,
+        ];
+        let array = env.new_float_array(4).ok()?;
+        env.set_float_array_region(&array, 0, &values).ok()?;
+        Some(array.into_raw())
+    }))
+    .ok()
+    .flatten();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
 pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetCompletions(
     env: JNIEnv,
     _this: JObject,

@@ -121,6 +121,10 @@ pub struct SelectionCoords {
     pub end_x: f32,
     pub end_y: f32,
     pub active: bool,
+    pub caret_x: f32,
+    pub caret_y: f32,
+    pub caret_h: f32,
+    pub caret_valid: bool,
 }
 
 enum RenderCommand {
@@ -1382,7 +1386,7 @@ fn draw_frame(
             );
         }
 
-        if cursor_visible && frame.cursor_line == Some(doc_line_idx) {
+        if frame.cursor_line == Some(doc_line_idx) {
             let (caret_x, caret_y) = if frame.cursor_byte_in_line == 0 {
                 (text_origin_x, y_top)
             } else {
@@ -1391,12 +1395,18 @@ fn draw_frame(
                     .copied()
                     .unwrap_or((line_end_x, line_end_y))
             };
-            cursor_quad = Some((
-                caret_x,
-                caret_y + (frame.line_height * 0.1),
-                (frame.font_size * 0.08).max(2.0),
-                frame.line_height * 0.8,
-            ));
+            sel_coords.caret_x = caret_x;
+            sel_coords.caret_y = caret_y;
+            sel_coords.caret_h = frame.line_height;
+            sel_coords.caret_valid = true;
+            if cursor_visible {
+                cursor_quad = Some((
+                    caret_x,
+                    caret_y + (frame.line_height * 0.1),
+                    (frame.font_size * 0.08).max(2.0),
+                    frame.line_height * 0.8,
+                ));
+            }
         }
     }
 

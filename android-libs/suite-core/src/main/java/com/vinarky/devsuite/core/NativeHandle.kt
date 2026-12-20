@@ -140,6 +140,12 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun getCursorScreenRect(): FloatArray {
+        val handle = pointer
+        return if (handle == 0L) floatArrayOf(0f, 0f, 0f, 0f) else nativeGetCursorScreenRect(handle)
+    }
+
+    @Synchronized
     fun getCompletions(prefix: String): List<String> {
         val handle = pointer
         if (handle == 0L) return emptyList()
@@ -487,6 +493,7 @@ class EditorNativeHandle private constructor() : NativeHandle {
     )
     private external fun nativeGetThemeBackgroundArgb(pointer: Long): Int
     private external fun nativeGetSelectionCoords(pointer: Long): FloatArray
+    private external fun nativeGetCursorScreenRect(pointer: Long): FloatArray
     private external fun nativeGetCompletions(pointer: Long, prefix: String): String?
     private external fun nativeSetDiagnostic(
         pointer: Long,
