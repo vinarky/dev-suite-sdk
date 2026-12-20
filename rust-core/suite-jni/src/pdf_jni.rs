@@ -118,7 +118,6 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_PdfNativeHandle_nativeOpen
             doc: Some(doc),
             engine,
         }));
-        let _ = &session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).engine;
         Arc::into_raw(session) as jlong
     }))
     .unwrap_or(0)
