@@ -6,6 +6,7 @@ members = [
     "terminal-core",
     "lsp-core",
     "workspace-core",
+    "pdf-core",
     "editor-jni",
     "suite-jni",
 ]
