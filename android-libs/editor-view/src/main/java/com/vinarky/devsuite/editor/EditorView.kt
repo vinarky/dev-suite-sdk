@@ -349,6 +349,16 @@ class EditorView @JvmOverloads constructor(
         editor.setFocused(gainFocus)
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        // Restore cursor blink/visibility after floating window, split-screen, or config switches.
+        if (hasWindowFocus) {
+            editor.setFocused(hasFocus() || isFocused)
+        } else {
+            editor.setFocused(false)
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (handleEditorKeyEvent(event)) return true
         return super.onKeyDown(keyCode, event)
@@ -371,56 +381,91 @@ class EditorView @JvmOverloads constructor(
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 clearComposingRange()
                 editor.moveCursor(0, shift)
+                if (!shift) dismissActionMode()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 clearComposingRange()
                 editor.moveCursor(1, shift)
+                if (!shift) dismissActionMode()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_DPAD_UP -> {
                 clearComposingRange()
                 editor.moveCursor(2, shift)
+                if (!shift) dismissActionMode()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 clearComposingRange()
                 editor.moveCursor(3, shift)
+                if (!shift) dismissActionMode()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_MOVE_HOME -> {
                 clearComposingRange()
                 editor.moveCursor(4, shift)
+                if (!shift) dismissActionMode()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_MOVE_END -> {
                 clearComposingRange()
                 editor.moveCursor(5, shift)
+                if (!shift) dismissActionMode()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_A -> if (ctrl) {
                 selectAll()
+                updateSelectionHandles()
                 return true
             }
             KeyEvent.KEYCODE_C -> if (ctrl) return copySelection()
-            KeyEvent.KEYCODE_X -> if (ctrl) return cutSelection()
-            KeyEvent.KEYCODE_V -> if (ctrl) return pasteFromClipboard()
-            KeyEvent.KEYCODE_Z -> if (ctrl) return undo()
-            KeyEvent.KEYCODE_Y -> if (ctrl) return redo()
+            KeyEvent.KEYCODE_X -> if (ctrl) {
+                val ok = cutSelection()
+                updateSelectionHandles()
+                return ok
+            }
+            KeyEvent.KEYCODE_V -> if (ctrl) {
+                val ok = pasteFromClipboard()
+                updateSelectionHandles()
+                return ok
+            }
+            KeyEvent.KEYCODE_Z -> if (ctrl) {
+                val ok = undo()
+                updateSelectionHandles()
+                return ok
+            }
+            KeyEvent.KEYCODE_Y -> if (ctrl) {
+                val ok = redo()
+                updateSelectionHandles()
+                return ok
+            }
             KeyEvent.KEYCODE_DEL -> {
                 clearComposingRange()
                 dismissActionMode()
-                return editor.deleteSurroundingUtf16(1, 0)
+                val ok = editor.deleteSurroundingUtf16(1, 0)
+                updateSelectionHandles()
+                return ok
             }
             KeyEvent.KEYCODE_ENTER -> {
                 clearComposingRange()
                 dismissActionMode()
-                return editor.commitText("\n")
+                val ok = editor.commitText("\n")
+                updateSelectionHandles()
+                return ok
             }
             KeyEvent.KEYCODE_TAB -> {
                 clearComposingRange()
                 dismissActionMode()
-                return editor.commitText("  ")
+                val ok = editor.commitText("  ")
+                updateSelectionHandles()
+                return ok
             }
         }
         if (!ctrl) {
@@ -428,7 +473,9 @@ class EditorView @JvmOverloads constructor(
             if (unicode > 0) {
                 clearComposingRange()
                 dismissActionMode()
-                return editor.commitText(String(Character.toChars(unicode)))
+                val ok = editor.commitText(String(Character.toChars(unicode)))
+                updateSelectionHandles()
+                return ok
             }
         }
         return false

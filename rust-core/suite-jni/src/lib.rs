@@ -1718,18 +1718,18 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeM
                             if next_start < cur_chars || (next_start == cur_chars && cur_chars > 0 && col_chars < cur_chars) {
                                 let target_char = (next_start + sub_col).min(cur_chars);
                                 let target_byte = char_to_byte(&cur_text, target_char);
-                                let _ = session.doc_mut().move_cursor_to_line_byte_col(cur_line, target_byte);
+                                let _ = session.doc_mut().move_cursor_to_line_byte_col_extend(cur_line, target_byte, extend);
                             } else if cur_line + 1 < doc_lines {
                                 let next_line = cur_line + 1;
                                 let next_text = session.doc().line_text_at(next_line);
                                 let next_chars = next_text.chars().count();
                                 let target_byte = char_to_byte(&next_text, sub_col.min(next_chars));
-                                let _ = session.doc_mut().move_cursor_to_line_byte_col(next_line, target_byte);
+                                let _ = session.doc_mut().move_cursor_to_line_byte_col_extend(next_line, target_byte, extend);
                             }
                         } else if sub_row > 0 {
                             let target_char = (sub_row - 1) * max_cols + sub_col;
                             let target_byte = char_to_byte(&cur_text, target_char.min(cur_chars));
-                            let _ = session.doc_mut().move_cursor_to_line_byte_col(cur_line, target_byte);
+                            let _ = session.doc_mut().move_cursor_to_line_byte_col_extend(cur_line, target_byte, extend);
                         } else if cur_line > 0 {
                             let prev_line = cur_line - 1;
                             let prev_text = session.doc().line_text_at(prev_line);
@@ -1737,7 +1737,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeM
                             let prev_last_row = prev_chars.saturating_sub(1) / max_cols;
                             let target_char = (prev_last_row * max_cols + sub_col).min(prev_chars);
                             let target_byte = char_to_byte(&prev_text, target_char);
-                            let _ = session.doc_mut().move_cursor_to_line_byte_col(prev_line, target_byte);
+                            let _ = session.doc_mut().move_cursor_to_line_byte_col_extend(prev_line, target_byte, extend);
                         }
                     } else {
                         session.doc_mut().move_cursor_vertical(delta, extend);

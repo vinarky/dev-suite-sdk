@@ -1423,6 +1423,22 @@ impl EditorDocument {
             | (bg.b as u32)) as i32
     }
 
+    pub fn move_cursor_to_line_byte_col_extend(
+        &mut self,
+        line: usize,
+        byte_col: usize,
+        extend_selection: bool,
+    ) -> Result<(), BufferError> {
+        let saved_anchor = if extend_selection {
+            Some(self.selection_anchor_byte.unwrap_or(self.cursor_byte))
+        } else {
+            None
+        };
+        self.move_cursor_to_line_byte_col(line, byte_col)?;
+        self.selection_anchor_byte = saved_anchor.filter(|&a| a != self.cursor_byte);
+        Ok(())
+    }
+
     pub fn move_cursor_to_line_byte_col(
         &mut self,
         line: usize,
