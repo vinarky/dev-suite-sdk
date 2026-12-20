@@ -11,9 +11,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 // PDFium is process-global and not thread-safe across multiple library instances.
 // Keep a single PdfEngine alive for the process lifetime and serialize all PDFium calls.
-static GLOBAL_PDFIUM: OnceLock<Mutex<Option<Box<PdfEngine>>>> = OnceLock::new();
+struct SendPdfEngine(Box<PdfEngine>);
+// Sound because every access to `GLOBAL_PDFIUM` is strictly serialized by the global Mutex.
+unsafe impl Send for SendPdfEngine {}
 
-fn global_pdfium_mutex() -> &'static Mutex<Option<Box<PdfEngine>>> {
+static GLOBAL_PDFIUM: OnceLock<Mutex<Option<SendPdfEngine>>> = OnceLock::new();
+
+fn global_pdfium_mutex() -> &'static Mutex<Option<SendPdfEngine>> {
     GLOBAL_PDFIUM.get_or_init(|| Mutex::new(None))
 }
 
@@ -122,9 +126,9 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_PdfNativeHandle_nativeOpen
                 let Ok(engine) = PdfEngine::load(lib_path.as_deref().map(Path::new)) else {
                     return 0;
                 };
-                *global = Some(Box::new(engine));
+                *global = Some(SendPdfEngine(Box::new(engine)));
             }
-            let Some(engine_ref) = global.as_deref() else {
+            let Some(engine_ref) = global.as_ref().map(|e| e.0.as_ref()) else {
                 return 0;
             };
             let Ok(doc) = engine_ref.open_file(Path::new(&pdf_path)) else {
