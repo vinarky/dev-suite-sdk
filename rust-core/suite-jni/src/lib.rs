@@ -71,6 +71,20 @@ impl EditorSession {
         (self.density * self.font_scale).max(1.0)
     }
 
+    fn estimate_wrapped_rows(text: &str, font_size: f32, wrap_width: f32) -> usize {
+        if text.is_empty() || wrap_width <= font_size {
+            return 1;
+        }
+        let approx_char_w = (font_size * 0.6).max(1.0);
+        let max_cols = (wrap_width / approx_char_w).floor().max(1.0) as usize;
+        let chars = text.chars().count();
+        if chars == 0 {
+            1
+        } else {
+            ((chars + max_cols - 1) / max_cols).max(1)
+        }
+    }
+
     fn ensure_wrap_prefix(&mut self) -> (f32, f32) {
         let eff = self.effective_density();
         let font_size = 14.0 * eff;
@@ -91,7 +105,7 @@ impl EditorSession {
             let mut acc = 0usize;
             for doc_line in visible {
                 let text = self.doc().line_text_at(doc_line);
-                let rows = measure_wrapped_row_count(&text, font_size, line_height, wrap_width);
+                let rows = Self::estimate_wrapped_rows(&text, font_size, wrap_width);
                 acc += rows.max(1);
                 prefix.push(acc);
             }
@@ -155,62 +169,54 @@ impl EditorSession {
         let eff = self.effective_density();
         let font_size = 14.0 * eff;
         let line_height = font_size * 1.45;
-        let frame = self.doc().build_render_frame(
-            self.scroll_x,
-            self.scroll_y,
-            self.viewport_height,
-            eff,
-        );
-        if let Some(cursor_line) = frame.cursor_line {
-            let line_text = self.doc().line_text_at(cursor_line);
-            let cursor_byte = frame.cursor_byte_in_line.min(line_text.len());
-            let mut cursor_char_byte = cursor_byte;
-            while cursor_char_byte > 0 && !line_text.is_char_boundary(cursor_char_byte) {
-                cursor_char_byte -= 1;
-            }
+        let (cursor_line, cursor_byte_in_line) = self.doc().cursor_line_col();
+        let soft_wrap = self.doc().soft_wrap();
+        let line_text = self.doc().line_text_at(cursor_line);
+        let cursor_byte = cursor_byte_in_line.min(line_text.len());
+        let mut cursor_char_byte = cursor_byte;
+        while cursor_char_byte > 0 && !line_text.is_char_boundary(cursor_char_byte) {
+            cursor_char_byte -= 1;
+        }
 
-            let visual_row = if frame.soft_wrap {
-                self.ensure_wrap_prefix();
-                let visible = self.doc().visible_line_indices();
-                let base_row = match visible.binary_search(&cursor_line) {
-                    Ok(idx) => self.wrap_prefix_rows.get(idx).copied().unwrap_or(idx),
-                    Err(idx) => self.wrap_prefix_rows.get(idx).copied().unwrap_or(idx),
-                };
-                let doc_lines = self.doc().line_count().max(1);
-                let digits = doc_lines.to_string().len().max(2) as f32;
-                let gutter_width = (digits + 2.5) * (font_size * 0.62);
-                let wrap_width = (self.viewport_width - gutter_width - font_size).max(font_size * 4.0);
-                let prefix_text = &line_text[..cursor_char_byte];
-                let wrapped_sub = if prefix_text.is_empty() {
-                    0
-                } else {
-                    measure_wrapped_row_count(prefix_text, font_size, line_height, wrap_width)
-                        .saturating_sub(1)
-                };
-                base_row + wrapped_sub
-            } else {
-                let doc_lines = self.doc().line_count().max(1);
-                let digits = doc_lines.to_string().len().max(2) as f32;
-                let gutter_width = (digits + 2.5) * (font_size * 0.62);
-                let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(font_size * 2.0);
-                let approx_col_chars = line_text[..cursor_char_byte].chars().count() as f32;
-                let cursor_x = approx_col_chars * (font_size * 0.6);
-                let margin = font_size * 1.5;
-                if cursor_x < self.scroll_x + margin {
-                    self.scroll_x = (cursor_x - margin).max(0.0);
-                } else if cursor_x > self.scroll_x + text_viewport_w - margin {
-                    self.scroll_x = (cursor_x - text_viewport_w + margin).max(0.0);
-                }
-                self.doc().doc_line_to_visual_row(cursor_line)
+        let doc_lines = self.doc().line_count().max(1);
+        let digits = doc_lines.to_string().len().max(2) as f32;
+        let gutter_width = (digits + 2.5) * (font_size * 0.62);
+
+        let visual_row = if soft_wrap {
+            self.ensure_wrap_prefix();
+            let visible = self.doc().visible_line_indices();
+            let base_row = match visible.binary_search(&cursor_line) {
+                Ok(idx) => self.wrap_prefix_rows.get(idx).copied().unwrap_or(idx),
+                Err(idx) => self.wrap_prefix_rows.get(idx).copied().unwrap_or(idx),
             };
-
-            let cursor_top = (visual_row as f32) * line_height;
-            let cursor_bottom = cursor_top + line_height;
-            if cursor_top < self.scroll_y {
-                self.scroll_y = cursor_top;
-            } else if cursor_bottom > self.scroll_y + self.viewport_height {
-                self.scroll_y = (cursor_bottom - self.viewport_height).max(0.0);
+            let wrap_width = (self.viewport_width - gutter_width - font_size).max(font_size * 4.0);
+            let prefix_text = &line_text[..cursor_char_byte];
+            let wrapped_sub = if prefix_text.is_empty() {
+                0
+            } else {
+                Self::estimate_wrapped_rows(prefix_text, font_size, wrap_width)
+                    .saturating_sub(1)
+            };
+            base_row + wrapped_sub
+        } else {
+            let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(font_size * 2.0);
+            let approx_col_chars = line_text[..cursor_char_byte].chars().count() as f32;
+            let cursor_x = approx_col_chars * (font_size * 0.6);
+            let margin = font_size * 1.5;
+            if cursor_x < self.scroll_x + margin {
+                self.scroll_x = (cursor_x - margin).max(0.0);
+            } else if cursor_x > self.scroll_x + text_viewport_w - margin {
+                self.scroll_x = (cursor_x - text_viewport_w + margin).max(0.0);
             }
+            self.doc().doc_line_to_visual_row(cursor_line)
+        };
+
+        let cursor_top = (visual_row as f32) * line_height;
+        let cursor_bottom = cursor_top + line_height;
+        if cursor_top < self.scroll_y {
+            self.scroll_y = cursor_top;
+        } else if cursor_bottom > self.scroll_y + self.viewport_height {
+            self.scroll_y = (cursor_bottom - self.viewport_height).max(0.0);
         }
         self.clamp_scroll();
     }
