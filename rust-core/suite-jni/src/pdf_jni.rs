@@ -7,20 +7,30 @@ use pdf_core::{PdfColorMode, PdfDocument, PdfEngine, PdfLinkTarget, PdfRect};
 use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+// PDFium is process-global and not thread-safe across multiple library instances.
+// Keep a single PdfEngine alive for the process lifetime and serialize all PDFium calls.
+static GLOBAL_PDFIUM: OnceLock<Mutex<Option<Box<PdfEngine>>>> = OnceLock::new();
+
+fn global_pdfium_mutex() -> &'static Mutex<Option<Box<PdfEngine>>> {
+    GLOBAL_PDFIUM.get_or_init(|| Mutex::new(None))
+}
 
 struct PdfSession {
-    // Field order matters for safety: `doc` MUST be dropped before `engine`.
     doc: Option<PdfDocument<'static>>,
-    engine: Box<PdfEngine>,
 }
 
 unsafe impl Send for PdfSession {}
 
 impl Drop for PdfSession {
     fn drop(&mut self) {
-        // Drop the document while `engine` is still alive.
-        self.doc.take();
+        if let Some(doc) = self.doc.take() {
+            let _global = global_pdfium_mutex()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(doc);
+        }
     }
 }
 
@@ -38,6 +48,9 @@ fn pdf_session(pointer: jlong) -> Option<PdfSessionHandle> {
 }
 
 fn with_pdf<R>(pointer: jlong, f: impl FnOnce(&mut PdfSession) -> R) -> Option<R> {
+    let _global = global_pdfium_mutex()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let handle = pdf_session(pointer)?;
     let mut guard = handle
         .lock()
@@ -101,23 +114,27 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_PdfNativeHandle_nativeOpen
             return 0;
         };
         let lib_path = jstr(&env, &pdfium_lib_path);
-        let Ok(engine) = PdfEngine::load(lib_path.as_deref().map(Path::new)) else {
-            return 0;
-        };
-        let engine = Box::new(engine);
         let doc = {
-            let engine_ref: &PdfEngine = &engine;
+            let mut global = global_pdfium_mutex()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if global.is_none() {
+                let Ok(engine) = PdfEngine::load(lib_path.as_deref().map(Path::new)) else {
+                    return 0;
+                };
+                *global = Some(Box::new(engine));
+            }
+            let Some(engine_ref) = global.as_deref() else {
+                return 0;
+            };
             let Ok(doc) = engine_ref.open_file(Path::new(&pdf_path)) else {
                 return 0;
             };
-            // Sound because `engine` is heap-pinned inside `Box` and `doc` is
-            // strictly dropped before `engine` in `PdfSession::drop`.
+            // Sound because the singleton `PdfEngine` inside `GLOBAL_PDFIUM` lives for
+            // the entire process lifetime and is never dropped or replaced.
             unsafe { std::mem::transmute::<PdfDocument<'_>, PdfDocument<'static>>(doc) }
         };
-        let session = Arc::new(Mutex::new(PdfSession {
-            doc: Some(doc),
-            engine,
-        }));
+        let session = Arc::new(Mutex::new(PdfSession { doc: Some(doc) }));
         Arc::into_raw(session) as jlong
     }))
     .unwrap_or(0)
