@@ -14,17 +14,30 @@
   name: (curly_group_text
     text: (text) @type))
 
+(part
+  command: _ @keyword
+  text: (curly_group
+    (_) @string))
+
+(chapter
+  command: _ @keyword
+  text: (curly_group
+    (_) @string))
+
 (section
   command: _ @keyword
-  text: (curly_group) @string)
+  text: (curly_group
+    (_) @string))
 
 (subsection
   command: _ @keyword
-  text: (curly_group) @string)
+  text: (curly_group
+    (_) @string))
 
 (subsubsection
   command: _ @keyword
-  text: (curly_group) @string)
+  text: (curly_group
+    (_) @string))
 
 (title_declaration
   command: _ @keyword)
@@ -47,6 +60,11 @@
 (label_reference
   command: _ @function.macro)
 
-(inline_formula) @string
-(displayed_equation) @string
-(math_environment) @string
+[
+  "$"
+  "$$"
+  "\\("
+  "\\)"
+  "\\["
+  "\\]"
+] @operator

@@ -569,6 +569,11 @@ pub struct EditorDocument {
     folded_lines: HashSet<usize>,
     custom_fold_ranges: Vec<(usize, usize)>,
     soft_wrap: bool,
+    doc_revision: u64,
+    cached_fold_ranges: std::cell::RefCell<Option<(u64, Vec<(usize, usize)>)>>,
+    cached_max_line_chars: std::cell::RefCell<Option<(u64, usize)>>,
+    cached_syntax_diagnostics: std::cell::RefCell<Option<(u64, Vec<DiagnosticSpan>)>>,
+    cached_visible_indices: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
 }
 
 impl EditorDocument {
@@ -612,7 +617,16 @@ impl EditorDocument {
             folded_lines: HashSet::new(),
             custom_fold_ranges: Vec::new(),
             soft_wrap: false,
+            doc_revision: 1,
+            cached_fold_ranges: std::cell::RefCell::new(None),
+            cached_max_line_chars: std::cell::RefCell::new(None),
+            cached_syntax_diagnostics: std::cell::RefCell::new(None),
+            cached_visible_indices: std::cell::RefCell::new(None),
         })
+    }
+
+    fn bump_revision(&mut self) {
+        self.doc_revision = self.doc_revision.wrapping_add(1);
     }
 
     pub fn set_diagnostics(&mut self, diagnostics: Vec<DiagnosticSpan>) {
@@ -639,6 +653,7 @@ impl EditorDocument {
         if !self.folded_lines.remove(&line_zero_based) {
             self.folded_lines.insert(line_zero_based);
         }
+        self.bump_revision();
         true
     }
 
@@ -647,6 +662,7 @@ impl EditorDocument {
             self.custom_fold_ranges.push((start_line, end_line));
             self.custom_fold_ranges.sort_unstable();
             self.custom_fold_ranges.dedup();
+            self.bump_revision();
         }
     }
 
@@ -654,23 +670,33 @@ impl EditorDocument {
         self.custom_fold_ranges.clear();
         let valid_starts: HashSet<usize> = self.fold_ranges().into_iter().map(|(s, _)| s).collect();
         self.folded_lines.retain(|line| valid_starts.contains(line));
+        self.bump_revision();
     }
 
     pub fn visible_line_indices(&self) -> Vec<usize> {
-        let total = self.buffer.rope.len_lines().max(1);
-        if self.folded_lines.is_empty() {
-            return (0..total).collect();
-        }
-        let ranges = self.fold_ranges();
-        let mut hidden = vec![false; total];
-        for &(start, end) in &ranges {
-            if self.folded_lines.contains(&start) {
-                for flag in hidden.iter_mut().take(end.min(total - 1) + 1).skip(start + 1) {
-                    *flag = true;
-                }
+        let rev = self.doc_revision;
+        if let Some((cached_rev, ref v)) = *self.cached_visible_indices.borrow() {
+            if cached_rev == rev {
+                return v.clone();
             }
         }
-        (0..total).filter(|&i| !hidden[i]).collect()
+        let total = self.buffer.rope.len_lines().max(1);
+        let result: Vec<usize> = if self.folded_lines.is_empty() {
+            (0..total).collect()
+        } else {
+            let ranges = self.fold_ranges();
+            let mut hidden = vec![false; total];
+            for &(start, end) in &ranges {
+                if self.folded_lines.contains(&start) {
+                    for flag in hidden.iter_mut().take(end.min(total - 1) + 1).skip(start + 1) {
+                        *flag = true;
+                    }
+                }
+            }
+            (0..total).filter(|&i| !hidden[i]).collect()
+        };
+        *self.cached_visible_indices.borrow_mut() = Some((rev, result.clone()));
+        result
     }
 
     pub fn visible_line_count(&self) -> usize {
@@ -751,6 +777,7 @@ impl EditorDocument {
         self.language_name = normalized;
         self.query = query;
         self.tree = tree;
+        self.bump_revision();
         Ok(())
     }
 
@@ -832,6 +859,7 @@ impl EditorDocument {
         self.tree = tree;
         self.cursor_byte = 0;
         self.selection_anchor_byte = None;
+        self.bump_revision();
         Ok(())
     }
 
@@ -899,7 +927,14 @@ impl EditorDocument {
     }
 
     pub fn max_line_chars(&self) -> usize {
-        self.buffer
+        let rev = self.doc_revision;
+        if let Some((cached_rev, val)) = *self.cached_max_line_chars.borrow() {
+            if cached_rev == rev {
+                return val;
+            }
+        }
+        let val = self
+            .buffer
             .rope
             .lines()
             .map(|line| {
@@ -913,7 +948,9 @@ impl EditorDocument {
                 len
             })
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        *self.cached_max_line_chars.borrow_mut() = Some((rev, val));
+        val
     }
 
     pub fn replace_utf16(
@@ -1632,37 +1669,43 @@ impl EditorDocument {
     }
 
     pub fn collect_syntax_error_diagnostics(&self) -> Vec<DiagnosticSpan> {
-        let mut out = Vec::new();
-        let Some(tree) = self.tree.as_ref() else {
-            return out;
-        };
-        fn walk(node: tree_sitter::Node<'_>, out: &mut Vec<DiagnosticSpan>) {
-            if out.len() >= 100 {
-                return;
-            }
-            if node.is_error() || node.is_missing() {
-                let start = node.start_position();
-                let end = node.end_position();
-                let end_col = if end.row == start.row {
-                    end.column.max(start.column + 1)
-                } else {
-                    start.column + 1
-                };
-                out.push(DiagnosticSpan {
-                    line: start.row,
-                    start_col_byte: start.column,
-                    end_col_byte: end_col,
-                    is_error: true,
-                });
-                return;
-            }
-            for i in 0..node.child_count() {
-                if let Some(child) = node.child(i) {
-                    walk(child, out);
-                }
+        let rev = self.doc_revision;
+        if let Some((cached_rev, ref v)) = *self.cached_syntax_diagnostics.borrow() {
+            if cached_rev == rev {
+                return v.clone();
             }
         }
-        walk(tree.root_node(), &mut out);
+        let mut out = Vec::new();
+        if let Some(tree) = self.tree.as_ref() {
+            fn walk(node: tree_sitter::Node<'_>, out: &mut Vec<DiagnosticSpan>) {
+                if out.len() >= 100 {
+                    return;
+                }
+                if node.is_error() || node.is_missing() {
+                    let start = node.start_position();
+                    let end = node.end_position();
+                    let end_col = if end.row == start.row {
+                        end.column.max(start.column + 1)
+                    } else {
+                        start.column + 1
+                    };
+                    out.push(DiagnosticSpan {
+                        line: start.row,
+                        start_col_byte: start.column,
+                        end_col_byte: end_col,
+                        is_error: true,
+                    });
+                    return;
+                }
+                for i in 0..node.child_count() {
+                    if let Some(child) = node.child(i) {
+                        walk(child, out);
+                    }
+                }
+            }
+            walk(tree.root_node(), &mut out);
+        }
+        *self.cached_syntax_diagnostics.borrow_mut() = Some((rev, out.clone()));
         out
     }
 
@@ -1743,17 +1786,20 @@ impl EditorDocument {
     }
 
     fn find_matching_bracket_pair(&self) -> Option<(usize, usize)> {
-        let content = self.text();
-        let bytes = content.as_bytes();
-        if bytes.is_empty() {
+        let rope = &self.buffer.rope;
+        let len = rope.len_bytes();
+        if len == 0 {
             return None;
         }
         let is_bracket = |b: u8| matches!(b, b'(' | b')' | b'{' | b'}' | b'[' | b']');
-        let mut pos = self.cursor_byte.min(bytes.len().saturating_sub(1));
-        if !is_bracket(bytes[pos]) && self.cursor_byte > 0 && is_bracket(bytes[self.cursor_byte - 1]) {
+        let mut pos = self.cursor_byte.min(len.saturating_sub(1));
+        if !is_bracket(rope.byte(pos))
+            && self.cursor_byte > 0
+            && is_bracket(rope.byte(self.cursor_byte - 1))
+        {
             pos = self.cursor_byte - 1;
         }
-        let (open, close, forward) = match bytes[pos] {
+        let (open, close, forward) = match rope.byte(pos) {
             b'(' => (b'(', b')', true),
             b'{' => (b'{', b'}', true),
             b'[' => (b'[', b']', true),
@@ -1763,8 +1809,11 @@ impl EditorDocument {
             _ => return None,
         };
         let mut depth = 0isize;
+        let max_scan = 64 * 1024;
         if forward {
-            for (idx, &b) in bytes.iter().enumerate().skip(pos) {
+            let end = (pos + max_scan).min(len);
+            for idx in pos..end {
+                let b = rope.byte(idx);
                 if b == open {
                     depth += 1;
                 } else if b == close {
@@ -1775,10 +1824,12 @@ impl EditorDocument {
                 }
             }
         } else {
-            for idx in (0..=pos).rev() {
-                if bytes[idx] == close {
+            let start = pos.saturating_sub(max_scan);
+            for idx in (start..=pos).rev() {
+                let b = rope.byte(idx);
+                if b == close {
                     depth += 1;
-                } else if bytes[idx] == open {
+                } else if b == open {
                     depth -= 1;
                     if depth == 0 {
                         return Some((pos, idx));
@@ -1790,22 +1841,25 @@ impl EditorDocument {
     }
 
     pub fn unmatched_bracket_position(&self) -> Option<(usize, usize)> {
-        let content = self.text();
-        let bytes = content.as_bytes();
-        if bytes.is_empty() {
+        let rope = &self.buffer.rope;
+        let len = rope.len_bytes();
+        if len == 0 {
             return None;
         }
         let is_bracket = |b: u8| matches!(b, b'(' | b')' | b'{' | b'}' | b'[' | b']');
-        let mut pos = self.cursor_byte.min(bytes.len().saturating_sub(1));
-        if !is_bracket(bytes[pos]) && self.cursor_byte > 0 && is_bracket(bytes[self.cursor_byte - 1]) {
+        let mut pos = self.cursor_byte.min(len.saturating_sub(1));
+        if !is_bracket(rope.byte(pos))
+            && self.cursor_byte > 0
+            && is_bracket(rope.byte(self.cursor_byte - 1))
+        {
             pos = self.cursor_byte - 1;
         }
-        if !is_bracket(bytes[pos]) {
+        if !is_bracket(rope.byte(pos)) {
             return None;
         }
         if self.find_matching_bracket_pair().is_none() {
-            let line = self.buffer.rope.byte_to_line(pos);
-            let col = pos.saturating_sub(self.buffer.rope.line_to_byte(line));
+            let line = rope.byte_to_line(pos);
+            let col = pos.saturating_sub(rope.line_to_byte(line));
             Some((line, col))
         } else {
             None
@@ -1870,12 +1924,25 @@ impl EditorDocument {
     }
 
     pub fn fold_ranges(&self) -> Vec<(usize, usize)> {
-        let mut ranges = Vec::new();
-        if let Some(tree) = self.tree.as_ref() {
-            collect_fold_ranges(tree.root_node(), &mut ranges);
+        let rev = self.doc_revision;
+        if let Some((cached_rev, ref v)) = *self.cached_fold_ranges.borrow() {
+            if cached_rev == rev {
+                return v.clone();
+            }
         }
-        if ranges.is_empty() {
-            collect_fallback_fold_ranges(&self.buffer.rope, &mut ranges);
+        let mut ranges = Vec::new();
+        if self.language_name == "latex" {
+            if let Some(tree) = self.tree.as_ref() {
+                collect_latex_fold_ranges(tree.root_node(), &mut ranges);
+            }
+            collect_latex_comment_fold_ranges(&self.buffer.rope, &mut ranges);
+        } else {
+            if let Some(tree) = self.tree.as_ref() {
+                collect_fold_ranges(tree.root_node(), &mut ranges);
+            }
+            if ranges.is_empty() {
+                collect_fallback_fold_ranges(&self.buffer.rope, &mut ranges);
+            }
         }
         let max_line = self.buffer.rope.len_lines().saturating_sub(1);
         for &(start, end) in &self.custom_fold_ranges {
@@ -1885,6 +1952,7 @@ impl EditorDocument {
         }
         ranges.sort_unstable();
         ranges.dedup();
+        *self.cached_fold_ranges.borrow_mut() = Some((rev, ranges.clone()));
         ranges
     }
 
@@ -1948,6 +2016,7 @@ impl EditorDocument {
             parse_rope(&mut self.parser, &self.buffer.rope, Some(&edited_tree))
                 .ok_or(SyntaxError::ParseUnavailable)?,
         );
+        self.bump_revision();
         Ok(())
     }
 }
@@ -2080,6 +2149,58 @@ fn highlight_color(kind: HighlightKind, theme: &SuiteTheme) -> RgbaColor {
         HighlightKind::Function => theme.function,
         HighlightKind::Type => theme.type_name,
         HighlightKind::Operator => theme.operator,
+    }
+}
+
+fn collect_latex_fold_ranges(node: tree_sitter::Node<'_>, ranges: &mut Vec<(usize, usize)>) {
+    let kind = node.kind();
+    let is_foldable = kind.ends_with("_environment")
+        || matches!(
+            kind,
+            "displayed_equation"
+                | "block_comment"
+                | "part"
+                | "chapter"
+                | "section"
+                | "subsection"
+                | "subsubsection"
+        );
+    if is_foldable {
+        let start_row = node.start_position().row;
+        let end_row = node.end_position().row;
+        if end_row > start_row {
+            ranges.push((start_row, end_row));
+        }
+    }
+    for idx in 0..node.child_count() {
+        if let Some(child) = node.child(idx) {
+            collect_latex_fold_ranges(child, ranges);
+        }
+    }
+}
+
+fn collect_latex_comment_fold_ranges(rope: &Rope, ranges: &mut Vec<(usize, usize)>) {
+    let total_lines = rope.len_lines();
+    let mut start: Option<usize> = None;
+    for line_idx in 0..total_lines {
+        let is_comment = rope.line(line_idx).to_string().trim_start().starts_with('%');
+        match (start, is_comment) {
+            (None, true) => start = Some(line_idx),
+            (Some(s), false) => {
+                let end = line_idx.saturating_sub(1);
+                if end > s {
+                    ranges.push((s, end));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        let end = total_lines.saturating_sub(1);
+        if end > s {
+            ranges.push((s, end));
+        }
     }
 }
 

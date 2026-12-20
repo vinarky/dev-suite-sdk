@@ -343,6 +343,10 @@ class EditorView @JvmOverloads constructor(
 
     private fun handleEditorKeyEvent(event: KeyEvent): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN) return false
+        if (!hasFocus()) {
+            requestFocus()
+        }
+        editor.setFocused(true)
         val shift = event.isShiftPressed
         val ctrl = event.isCtrlPressed
         when (event.keyCode) {
@@ -683,8 +687,17 @@ class EditorView @JvmOverloads constructor(
         if (selected.isEmpty()) return false
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return false
-        clipboard.setPrimaryClip(ClipData.newPlainText("devsuite-editor", selected))
-        return true
+        return try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("devsuite-editor", selected))
+            true
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(
+                context,
+                "Text is too large to copy to clipboard",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            false
+        }
     }
 
     fun cutSelection(): Boolean {

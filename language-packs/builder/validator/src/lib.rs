@@ -19,7 +19,7 @@ mod tests {
             ("java", tree_sitter_java::LANGUAGE.into()),
             ("javascript", tree_sitter_javascript::LANGUAGE.into()),
             ("json", tree_sitter_json::LANGUAGE.into()),
-            ("latex", unsafe { Language::from_raw(pack_latex::language_ptr() as *const _) }),
+            ("latex", unsafe { Language::from_raw(pack_latex::devsuite_tree_sitter_latex() as *const _) }),
             ("python", tree_sitter_python::LANGUAGE.into()),
             ("r", tree_sitter_r::LANGUAGE.into()),
             ("rust", tree_sitter_rust::LANGUAGE.into()),

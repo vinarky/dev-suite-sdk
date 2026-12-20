@@ -938,9 +938,9 @@ fn draw_frame(
                 None,
             );
             if let Some(fold) = frame.folds.iter().find(|f| f.line == doc_line_idx) {
-                let cx = (frame.gutter_width - frame.font_size * 0.42).max(frame.font_size * 0.25);
+                let cx = (frame.gutter_width - frame.font_size * 0.44).max(frame.font_size * 0.28);
                 let cy = y_top + frame.line_height * 0.5;
-                let r = (frame.font_size * 0.20).max(3.5);
+                let r = (frame.font_size * 0.30).max(5.5);
                 let color = frame.gutter_text.to_normalized_f32();
                 let (p0, p1, p2) = if fold.is_folded {
                     (
@@ -1347,6 +1347,10 @@ fn draw_frame(
             .lines
             .iter()
             .zip(line_layouts.iter())
+            .filter(|&(_, &(_, y_top, row_count))| {
+                let block_h = (row_count as f32) * frame.line_height;
+                y_top + block_h >= -frame.line_height && y_top <= screen_h + frame.line_height
+            })
             .map(|(line, &(doc_line, y_top, row_count))| HitTestLine {
                 doc_line,
                 y_top,

@@ -1068,6 +1068,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeF
                 .find_next_and_select(&pattern, use_regex == JNI_TRUE, forward == JNI_TRUE)
                 .unwrap_or(false);
             if ok {
+                session.ensure_cursor_visible();
                 session.render_now();
             }
             ok
@@ -1561,8 +1562,15 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeT
             if x > gutter_width {
                 return JNI_FALSE;
             }
-            let visual_row = (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
-            let doc_line = session.doc().visual_row_to_doc_line(visual_row);
+            let doc_line = session
+                .renderer
+                .hit_test(x, y)
+                .map(|(line, _)| line)
+                .unwrap_or_else(|| {
+                    let visual_row =
+                        (((y + session.scroll_y).max(0.0)) / line_height).floor() as usize;
+                    session.doc().visual_row_to_doc_line(visual_row)
+                });
             let toggled = session.doc_mut().toggle_fold(doc_line);
             if toggled {
                 session.clamp_scroll();
