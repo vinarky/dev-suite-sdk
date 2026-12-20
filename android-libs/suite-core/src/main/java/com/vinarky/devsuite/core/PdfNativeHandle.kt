@@ -2,7 +2,8 @@ package com.vinarky.devsuite.core
 
 import java.io.Closeable
 
-class PdfNativeHandle private constructor(private var pointer: Long) : Closeable {
+class PdfNativeHandle private constructor(pdfPath: String, pdfiumLibPath: String) : Closeable {
+    private var pointer: Long = nativeOpen(pdfPath, pdfiumLibPath)
 
     enum class ColorMode(val value: Int) {
         NORMAL(0),
@@ -96,6 +97,7 @@ class PdfNativeHandle private constructor(private var pointer: Long) : Closeable
         }
     }
 
+    private external fun nativeOpen(pdfPath: String, pdfiumLibPath: String): Long
     private external fun nativeClose(pointer: Long)
     private external fun nativeGetPageCount(pointer: Long): Int
     private external fun nativeGetPageSizePt(pointer: Long, pageIndex: Int): FloatArray?
@@ -127,11 +129,9 @@ class PdfNativeHandle private constructor(private var pointer: Long) : Closeable
             System.loadLibrary("devsuite")
         }
 
-        private external fun nativeOpen(pdfPath: String, pdfiumLibPath: String): Long
-
         fun open(pdfPath: String, pdfiumLibPath: String): PdfNativeHandle? {
-            val ptr = nativeOpen(pdfPath, pdfiumLibPath)
-            return if (ptr == 0L) null else PdfNativeHandle(ptr)
+            val handle = PdfNativeHandle(pdfPath, pdfiumLibPath)
+            return if (handle.pointer == 0L) null else handle
         }
     }
 }
