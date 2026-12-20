@@ -1513,8 +1513,12 @@ fn draw_frame(
 
     state.queue.submit(Some(encoder.finish()));
     output.present();
+    let end_y = line_layouts
+        .last()
+        .map(|&(_, y_top, rows)| y_top + (rows as f32) * frame.line_height)
+        .unwrap_or(0.0);
     let total_content_height = if frame.first_visible_line == 0 {
-        (current_y + frame.scroll_y).max(frame.line_height)
+        (end_y + frame.scroll_y).max(frame.line_height)
     } else {
         (frame.total_lines as f32) * frame.line_height
     };
