@@ -1,5 +1,7 @@
+pub mod document;
 pub mod synctex;
 
+pub use document::{apply_color_mode_rgba, PdfDocument, PdfEngine, PdfError};
 pub use synctex::{SyncTexIndex, SyncTexLocation, SyncTexTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
