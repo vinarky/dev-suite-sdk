@@ -71,18 +71,17 @@ impl EditorSession {
         (self.density * self.font_scale).max(1.0)
     }
 
-    fn estimate_wrapped_rows(text: &str, font_size: f32, wrap_width: f32) -> usize {
-        if text.is_empty() || wrap_width <= font_size {
+    fn estimate_wrapped_rows_for_chars(chars: usize, font_size: f32, wrap_width: f32) -> usize {
+        if chars == 0 || wrap_width <= font_size {
             return 1;
         }
         let approx_char_w = (font_size * 0.6).max(1.0);
         let max_cols = (wrap_width / approx_char_w).floor().max(1.0) as usize;
-        let chars = text.chars().count();
-        if chars == 0 {
-            1
-        } else {
-            ((chars + max_cols - 1) / max_cols).max(1)
-        }
+        ((chars + max_cols - 1) / max_cols).max(1)
+    }
+
+    fn estimate_wrapped_rows(text: &str, font_size: f32, wrap_width: f32) -> usize {
+        Self::estimate_wrapped_rows_for_chars(text.chars().count(), font_size, wrap_width)
     }
 
     fn ensure_wrap_prefix(&mut self) -> (f32, f32) {
@@ -104,8 +103,8 @@ impl EditorSession {
             prefix.push(0);
             let mut acc = 0usize;
             for doc_line in visible {
-                let text = self.doc().line_text_at(doc_line);
-                let rows = Self::estimate_wrapped_rows(&text, font_size, wrap_width);
+                let chars = self.doc().line_char_len(doc_line);
+                let rows = Self::estimate_wrapped_rows_for_chars(chars, font_size, wrap_width);
                 acc += rows.max(1);
                 prefix.push(acc);
             }

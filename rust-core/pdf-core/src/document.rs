@@ -282,7 +282,18 @@ impl<'a> PdfDocument<'a> {
 
         let i1 = nearest(x1_pt, y1_pt);
         let i2 = nearest(x2_pt, y2_pt);
-        let (start, end) = if i1 <= i2 { (i1, i2) } else { (i2, i1) };
+        let (mut start, mut end) = if i1 <= i2 { (i1, i2) } else { (i2, i1) };
+
+        // Snap single-point long-press to full word boundaries instead of arbitrary fixed width.
+        let is_point_tap = (x2_pt - x1_pt).abs() < 2.0 && (y2_pt - y1_pt).abs() < 2.0;
+        if is_point_tap && char_items[start].0.is_alphanumeric() {
+            while start > 0 && char_items[start - 1].0.is_alphanumeric() {
+                start -= 1;
+            }
+            while end + 1 < char_items.len() && char_items[end + 1].0.is_alphanumeric() {
+                end += 1;
+            }
+        }
 
         let mut selected_text = String::new();
         let mut rects: Vec<PdfRect> = Vec::new();

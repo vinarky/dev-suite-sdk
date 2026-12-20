@@ -715,11 +715,135 @@ class EditorView @JvmOverloads constructor(
             return false
         }
         activeAutocompletePopup?.dismiss()
-        val labels = merged.map { it.label }
+        val density = resources.displayMetrics.density
+        val bgArgb = editor.getThemeBackgroundArgb()
+        val bgLum = (0.299f * android.graphics.Color.red(bgArgb) +
+            0.587f * android.graphics.Color.green(bgArgb) +
+            0.114f * android.graphics.Color.blue(bgArgb))
+        val isDarkSurface = bgLum < 128f
+        val cardBg = if (isDarkSurface) {
+            android.graphics.Color.rgb(38, 41, 48)
+        } else {
+            android.graphics.Color.rgb(252, 252, 254)
+        }
+        val strokeColor = if (isDarkSurface) {
+            android.graphics.Color.argb(60, 255, 255, 255)
+        } else {
+            android.graphics.Color.argb(38, 0, 0, 0)
+        }
+        val textColor = if (isDarkSurface) {
+            android.graphics.Color.rgb(230, 232, 238)
+        } else {
+            android.graphics.Color.rgb(32, 36, 44)
+        }
+        val subTextColor = if (isDarkSurface) {
+            android.graphics.Color.rgb(156, 163, 175)
+        } else {
+            android.graphics.Color.rgb(100, 108, 122)
+        }
+        val popupBg = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = 10f * density
+            setColor(cardBg)
+            setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
+        }
+
+        val itemHeightPx = (32f * density).toInt()
+        val maxPopupH = (160f * density).toInt()
+        val popupH = (merged.size * itemHeightPx).coerceAtMost(maxPopupH).coerceAtLeast(itemHeightPx)
+        val maxPopupW = (260f * density).toInt()
+        val sideMarginPx = (12f * density).toInt()
+        val availW = (this@EditorView.width - sideMarginPx * 2).coerceAtLeast((180f * density).toInt())
+        val popupW = availW.coerceAtMost(maxPopupW)
+
+        // Position near the cursor line (flip above if space below is smaller than popupH)
+        val lineCol = editor.getCursorLineCol()
+        val curLine = lineCol.getOrElse(0) { 0 }
+        val curByteCol = lineCol.getOrElse(1) { 0 }
+        val effDensity = (resources.displayMetrics.density * fontScale).coerceAtLeast(1f)
+        val fontSizePx = 14f * effDensity
+        val lineHeightPx = fontSizePx * 1.45f
+        val cursorYOnView = curLine * lineHeightPx - editor.getScrollY()
+        val spaceBelow = this@EditorView.height - (cursorYOnView + lineHeightPx)
+        val desiredTop = if (spaceBelow >= popupH + 8f * density || cursorYOnView < popupH) {
+            (cursorYOnView + lineHeightPx + 4f * density)
+        } else {
+            (cursorYOnView - popupH - 4f * density)
+        }.coerceIn(0f, (this@EditorView.height - popupH).coerceAtLeast(0).toFloat())
+        // ListPopupWindow anchors relative to bottom edge of anchorView
+        val vOffset = (desiredTop - this@EditorView.height).toInt()
+        val approxCursorX = (fontSizePx * 3.5f + curByteCol * fontSizePx * 0.6f)
+        val hOffset = approxCursorX.toInt().coerceIn(sideMarginPx, (this@EditorView.width - popupW - sideMarginPx).coerceAtLeast(sideMarginPx))
+
+        val adapter = object : ArrayAdapter<CompletionCandidate>(context, 0, merged) {
+            override fun getView(
+                position: Int,
+                convertView: View?,
+                parent: android.view.ViewGroup,
+            ): View {
+                val item = merged[position]
+                val row = (convertView as? android.widget.LinearLayout) ?: android.widget.LinearLayout(context).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    val hPad = (10f * density).toInt()
+                    val vPad = (4f * density).toInt()
+                    setPadding(hPad, vPad, hPad, vPad)
+                    layoutParams = android.widget.AbsListView.LayoutParams(
+                        android.widget.AbsListView.LayoutParams.MATCH_PARENT,
+                        itemHeightPx,
+                    )
+                    val tvLabel = android.widget.TextView(context).apply {
+                        id = android.R.id.text1
+                        typeface = android.graphics.Typeface.MONOSPACE
+                        textSize = 12.5f
+                        setSingleLine(true)
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }
+                    addView(
+                        tvLabel,
+                        android.widget.LinearLayout.LayoutParams(
+                            0,
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                            1f,
+                        ),
+                    )
+                    val tvKind = android.widget.TextView(context).apply {
+                        id = android.R.id.text2
+                        textSize = 11f
+                        setPadding((8f * density).toInt(), 0, 0, 0)
+                    }
+                    addView(
+                        tvKind,
+                        android.widget.LinearLayout.LayoutParams(
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ),
+                    )
+                }
+                val tvLabel = row.findViewById<android.widget.TextView>(android.R.id.text1)
+                val tvKind = row.findViewById<android.widget.TextView>(android.R.id.text2)
+                tvLabel.text = item.label
+                tvLabel.setTextColor(textColor)
+                val badge = when {
+                    item.insertText.startsWith("\\begin{") -> "env"
+                    item.label.startsWith("\\") -> "cmd"
+                    else -> ""
+                }
+                tvKind.text = badge
+                tvKind.setTextColor(subTextColor)
+                tvKind.visibility = if (badge.isEmpty()) View.GONE else View.VISIBLE
+                return row
+            }
+        }
+
         val popup = ListPopupWindow(context).apply {
             anchorView = this@EditorView
-            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, labels))
-            width = (this@EditorView.width * 0.65f).toInt().coerceAtLeast(320)
+            setBackgroundDrawable(popupBg)
+            setAdapter(adapter)
+            width = popupW
+            height = popupH
+            horizontalOffset = hOffset
+            verticalOffset = vOffset
             isModal = modal
             setOnItemClickListener { _, _, position, _ ->
                 val chosen = merged[position]

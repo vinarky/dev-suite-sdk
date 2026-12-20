@@ -4,8 +4,10 @@ use cosmic_text::{
 };
 use shared_abi::{RenderFrame, RgbaColor};
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -392,6 +394,14 @@ struct GpuSurfaceState {
     fg_vertices: Vec<Vertex>,
     fg_indices: Vec<u32>,
     shaped_cache: HashMap<ShapedLineKey, Buffer>,
+    cached_text_key: u64,
+    cached_line_layouts: Vec<(usize, f32, usize)>,
+    cached_gutter_vertices: Vec<Vertex>,
+    cached_gutter_indices: Vec<u32>,
+    cached_fg_vertices: Vec<Vertex>,
+    cached_fg_indices: Vec<u32>,
+    cached_byte_pos_maps: Vec<HashMap<usize, (f32, f32)>>,
+    cached_line_ends: Vec<(f32, f32)>,
     _window: NativeWindowGuard,
 }
 
@@ -477,6 +487,10 @@ fn render_loop(
                 }
                 RenderCommand::LoadFont(bytes) => {
                     font_system.db_mut().load_font_data(bytes);
+                    if let Some(state) = gpu.as_mut() {
+                        state.shaped_cache.clear();
+                        state.cached_text_key = 0;
+                    }
                     should_draw = true;
                 }
                 RenderCommand::Render(frame) => {
@@ -785,6 +799,14 @@ fn build_gpu_state(
         fg_vertices: Vec::with_capacity(2048),
         fg_indices: Vec::with_capacity(3072),
         shaped_cache: HashMap::with_capacity(256),
+        cached_text_key: 0,
+        cached_line_layouts: Vec::new(),
+        cached_gutter_vertices: Vec::new(),
+        cached_gutter_indices: Vec::new(),
+        cached_fg_vertices: Vec::new(),
+        cached_fg_indices: Vec::new(),
+        cached_byte_pos_maps: Vec::new(),
+        cached_line_ends: Vec::new(),
         _window: NativeWindowGuard(window),
     })
 }
@@ -831,6 +853,48 @@ fn push_quad(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+fn compute_frame_text_key(frame: &RenderFrame, screen_w: f32, screen_h: f32) -> u64 {
+    let mut h = DefaultHasher::new();
+    screen_w.to_bits().hash(&mut h);
+    screen_h.to_bits().hash(&mut h);
+    frame.scroll_x.to_bits().hash(&mut h);
+    frame.scroll_y.to_bits().hash(&mut h);
+    frame.font_size.to_bits().hash(&mut h);
+    frame.line_height.to_bits().hash(&mut h);
+    frame.soft_wrap.hash(&mut h);
+    frame.gutter_width.to_bits().hash(&mut h);
+    frame.content_y_offset.map(f32::to_bits).hash(&mut h);
+    frame.first_visible_line.hash(&mut h);
+    frame.default_text.r.hash(&mut h);
+    frame.default_text.g.hash(&mut h);
+    frame.default_text.b.hash(&mut h);
+    frame.default_text.a.hash(&mut h);
+    frame.gutter_text.r.hash(&mut h);
+    frame.gutter_text.g.hash(&mut h);
+    frame.gutter_text.b.hash(&mut h);
+    frame.gutter_text.a.hash(&mut h);
+    frame.lines.len().hash(&mut h);
+    for line in &frame.lines {
+        line.line_number.hash(&mut h);
+        line.text.hash(&mut h);
+        line.spans.len().hash(&mut h);
+        for span in &line.spans {
+            span.start_byte.hash(&mut h);
+            span.end_byte.hash(&mut h);
+            span.color.r.hash(&mut h);
+            span.color.g.hash(&mut h);
+            span.color.b.hash(&mut h);
+            span.color.a.hash(&mut h);
+        }
+    }
+    frame.folds.len().hash(&mut h);
+    for fold in &frame.folds {
+        fold.line.hash(&mut h);
+        fold.is_folded.hash(&mut h);
+    }
+    h.finish()
+}
+
 fn draw_frame(
     state: &mut GpuSurfaceState,
     font_system: &mut FontSystem,
@@ -870,6 +934,9 @@ fn draw_frame(
     let mut gutter_fg_vertices = Vec::new();
     let mut gutter_fg_indices = Vec::new();
 
+    let text_key = compute_frame_text_key(frame, screen_w, screen_h);
+    let text_cache_hit = state.cached_text_key == text_key && state.cached_text_key != 0;
+
     let has_gutter = frame.gutter_width > 0.0;
     if has_gutter {
         push_quad(
@@ -899,91 +966,160 @@ fn draw_frame(
         frame.font_size * 0.4
     } - if frame.soft_wrap { 0.0 } else { frame.scroll_x };
 
-    let mut line_layouts: Vec<(usize, f32, usize)> = Vec::with_capacity(frame.lines.len());
-    let mut current_y = frame
-        .content_y_offset
-        .unwrap_or_else(|| (frame.first_visible_line as f32) * frame.line_height - frame.scroll_y);
-    for line in &frame.lines {
-        let doc_line_idx = line.line_number.saturating_sub(1);
-        let row_count = if wrap_width.is_some() && !line.text.is_empty() {
-            let buf = get_or_shape_line(
-                &mut state.shaped_cache,
-                font_system,
-                &line.text,
-                metrics,
-                attrs,
-                wrap_width,
-            );
-            buf.layout_runs().count().max(1)
-        } else {
-            1
-        };
-        let block_h = (row_count as f32) * frame.line_height;
-        let y_top = current_y;
-        current_y += block_h;
-        line_layouts.push((doc_line_idx, y_top, row_count));
+    let mut line_layouts: Vec<(usize, f32, usize)> = if text_cache_hit {
+        std::mem::take(&mut state.cached_line_layouts)
+    } else {
+        Vec::with_capacity(frame.lines.len())
+    };
+    let mut byte_pos_maps: Vec<HashMap<usize, (f32, f32)>> = if text_cache_hit {
+        std::mem::take(&mut state.cached_byte_pos_maps)
+    } else {
+        Vec::with_capacity(frame.lines.len())
+    };
+    let mut line_ends: Vec<(f32, f32)> = if text_cache_hit {
+        std::mem::take(&mut state.cached_line_ends)
+    } else {
+        Vec::with_capacity(frame.lines.len())
+    };
 
-        if y_top + block_h < 0.0 || y_top > screen_h {
-            continue;
-        }
+    if text_cache_hit {
+        gutter_fg_vertices.extend_from_slice(&state.cached_gutter_vertices);
+        gutter_fg_indices.extend_from_slice(&state.cached_gutter_indices);
+        fg_vertices.extend_from_slice(&state.cached_fg_vertices);
+        fg_indices.extend_from_slice(&state.cached_fg_indices);
+    } else {
+        let mut current_y = frame
+            .content_y_offset
+            .unwrap_or_else(|| (frame.first_visible_line as f32) * frame.line_height - frame.scroll_y);
+        for line in &frame.lines {
+            let doc_line_idx = line.line_number.saturating_sub(1);
+            let row_count = if wrap_width.is_some() && !line.text.is_empty() {
+                let buf = get_or_shape_line(
+                    &mut state.shaped_cache,
+                    font_system,
+                    &line.text,
+                    metrics,
+                    attrs,
+                    wrap_width,
+                );
+                buf.layout_runs().count().max(1)
+            } else {
+                1
+            };
+            let block_h = (row_count as f32) * frame.line_height;
+            let y_top = current_y;
+            current_y += block_h;
+            line_layouts.push((doc_line_idx, y_top, row_count));
 
-        if has_gutter {
-            let num_str = line.line_number.to_string();
-            let _ = draw_text_run(
+            if y_top + block_h < 0.0 || y_top > screen_h {
+                byte_pos_maps.push(HashMap::new());
+                line_ends.push((text_origin_x, y_top));
+                continue;
+            }
+
+            if has_gutter {
+                let num_str = line.line_number.to_string();
+                let _ = draw_text_run(
+                    state,
+                    font_system,
+                    swash_cache,
+                    &mut gutter_fg_vertices,
+                    &mut gutter_fg_indices,
+                    &num_str,
+                    metrics,
+                    attrs,
+                    &[],
+                    frame.gutter_text,
+                    frame.font_size * 0.4,
+                    y_top,
+                    None,
+                );
+                if let Some(fold) = frame.folds.iter().find(|f| f.line == doc_line_idx) {
+                    let cx = (frame.gutter_width - frame.font_size * 0.44).max(frame.font_size * 0.28);
+                    let cy = y_top + frame.line_height * 0.5;
+                    let r = (frame.font_size * 0.30).max(5.5);
+                    let color = frame.gutter_text.to_normalized_f32();
+                    let (p0, p1, p2) = if fold.is_folded {
+                        (
+                            [cx - r * 0.45, cy - r * 0.75],
+                            [cx + r * 0.65, cy],
+                            [cx - r * 0.45, cy + r * 0.75],
+                        )
+                    } else {
+                        (
+                            [cx - r * 0.75, cy - r * 0.45],
+                            [cx + r * 0.75, cy - r * 0.45],
+                            [cx, cy + r * 0.65],
+                        )
+                    };
+                    let base = gutter_fg_vertices.len() as u32;
+                    gutter_fg_vertices.push(Vertex {
+                        pos: p0,
+                        uv: [0.0, 0.0],
+                        color,
+                        mode: MODE_SOLID,
+                    });
+                    gutter_fg_vertices.push(Vertex {
+                        pos: p1,
+                        uv: [0.0, 0.0],
+                        color,
+                        mode: MODE_SOLID,
+                    });
+                    gutter_fg_vertices.push(Vertex {
+                        pos: p2,
+                        uv: [0.0, 0.0],
+                        color,
+                        mode: MODE_SOLID,
+                    });
+                    gutter_fg_indices.extend_from_slice(&[base, base + 1, base + 2]);
+                }
+            }
+
+            let (byte_pos_map, _) = draw_text_run(
                 state,
                 font_system,
                 swash_cache,
-                &mut gutter_fg_vertices,
-                &mut gutter_fg_indices,
-                &num_str,
+                &mut fg_vertices,
+                &mut fg_indices,
+                &line.text,
                 metrics,
                 attrs,
-                &[],
-                frame.gutter_text,
-                frame.font_size * 0.4,
+                &line.spans,
+                frame.default_text,
+                text_origin_x,
                 y_top,
-                None,
+                wrap_width,
             );
-            if let Some(fold) = frame.folds.iter().find(|f| f.line == doc_line_idx) {
-                let cx = (frame.gutter_width - frame.font_size * 0.44).max(frame.font_size * 0.28);
-                let cy = y_top + frame.line_height * 0.5;
-                let r = (frame.font_size * 0.30).max(5.5);
-                let color = frame.gutter_text.to_normalized_f32();
-                let (p0, p1, p2) = if fold.is_folded {
-                    (
-                        [cx - r * 0.45, cy - r * 0.75],
-                        [cx + r * 0.65, cy],
-                        [cx - r * 0.45, cy + r * 0.75],
-                    )
-                } else {
-                    (
-                        [cx - r * 0.75, cy - r * 0.45],
-                        [cx + r * 0.75, cy - r * 0.45],
-                        [cx, cy + r * 0.65],
-                    )
-                };
-                let base = gutter_fg_vertices.len() as u32;
-                gutter_fg_vertices.push(Vertex {
-                    pos: p0,
-                    uv: [0.0, 0.0],
-                    color,
-                    mode: MODE_SOLID,
-                });
-                gutter_fg_vertices.push(Vertex {
-                    pos: p1,
-                    uv: [0.0, 0.0],
-                    color,
-                    mode: MODE_SOLID,
-                });
-                gutter_fg_vertices.push(Vertex {
-                    pos: p2,
-                    uv: [0.0, 0.0],
-                    color,
-                    mode: MODE_SOLID,
-                });
-                gutter_fg_indices.extend_from_slice(&[base, base + 1, base + 2]);
+            let (line_end_x, line_end_y) = byte_pos_map
+                .get(&line.text.len())
+                .copied()
+                .unwrap_or((text_origin_x, y_top));
+            if frame.folds.iter().any(|f| f.line == doc_line_idx && f.is_folded) {
+                let _ = draw_text_run(
+                    state,
+                    font_system,
+                    swash_cache,
+                    &mut fg_vertices,
+                    &mut fg_indices,
+                    " ...",
+                    metrics,
+                    attrs,
+                    &[],
+                    frame.gutter_text,
+                    line_end_x,
+                    line_end_y,
+                    None,
+                );
             }
+            byte_pos_maps.push(byte_pos_map);
+            line_ends.push((line_end_x, line_end_y));
         }
+
+        state.cached_text_key = text_key;
+        state.cached_gutter_vertices = gutter_fg_vertices.clone();
+        state.cached_gutter_indices = gutter_fg_indices.clone();
+        state.cached_fg_vertices = fg_vertices.clone();
+        state.cached_fg_indices = fg_indices.clone();
     }
 
     let mut cursor_quad: Option<(f32, f32, f32, f32)> = None;
@@ -992,7 +1128,9 @@ fn draw_frame(
     indices.extend(gutter_fg_indices.iter().map(|i| i + gutter_fg_base));
     let gutter_index_end = indices.len() as u32;
 
-    for (line, &(doc_line_idx, y_top, row_count)) in frame.lines.iter().zip(line_layouts.iter()) {
+    for (idx, (line, &(doc_line_idx, y_top, row_count))) in
+        frame.lines.iter().zip(line_layouts.iter()).enumerate()
+    {
         let block_h = (row_count as f32) * frame.line_height;
         if y_top + block_h < 0.0 || y_top > screen_h {
             continue;
@@ -1013,44 +1151,8 @@ fn draw_frame(
             );
         }
 
-        let (byte_pos_map, _) = draw_text_run(
-            state,
-            font_system,
-            swash_cache,
-            &mut fg_vertices,
-            &mut fg_indices,
-            &line.text,
-            metrics,
-            attrs,
-            &line.spans,
-            frame.default_text,
-            text_origin_x,
-            y_top,
-            wrap_width,
-        );
-
-        let (line_end_x, line_end_y) = byte_pos_map
-            .get(&line.text.len())
-            .copied()
-            .unwrap_or((text_origin_x, y_top));
-
-        if frame.folds.iter().any(|f| f.line == doc_line_idx && f.is_folded) {
-            let _ = draw_text_run(
-                state,
-                font_system,
-                swash_cache,
-                &mut fg_vertices,
-                &mut fg_indices,
-                " ...",
-                metrics,
-                attrs,
-                &[],
-                frame.gutter_text,
-                line_end_x,
-                line_end_y,
-                None,
-            );
-        }
+        let byte_pos_map = &byte_pos_maps[idx];
+        let (line_end_x, line_end_y) = line_ends[idx];
 
         for &(b_line, b_col) in &frame.matching_brackets {
             if b_line == doc_line_idx {
@@ -1443,6 +1545,9 @@ fn draw_frame(
     state.indices = indices;
     state.fg_vertices = fg_vertices;
     state.fg_indices = fg_indices;
+    state.cached_line_layouts = line_layouts;
+    state.cached_byte_pos_maps = byte_pos_maps;
+    state.cached_line_ends = line_ends;
     (sel_coords, Some(snapshot))
 }
 
@@ -1721,6 +1826,7 @@ fn ensure_glyph(
         Some(pos) => pos,
         None => {
             state.atlas.clear();
+            state.cached_text_key = 0;
             state.atlas.allocate(w, h)?
         }
     };

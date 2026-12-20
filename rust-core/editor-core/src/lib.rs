@@ -633,6 +633,21 @@ impl EditorDocument {
         self.doc_revision
     }
 
+    pub fn line_char_len(&self, doc_line: usize) -> usize {
+        if doc_line >= self.buffer.rope.len_lines() {
+            return 0;
+        }
+        let line = self.buffer.rope.line(doc_line);
+        let mut len = line.len_chars();
+        if len > 0 && line.char(len - 1) == '\n' {
+            len -= 1;
+            if len > 0 && line.char(len - 1) == '\r' {
+                len -= 1;
+            }
+        }
+        len
+    }
+
     pub fn line_text_at(&self, doc_line: usize) -> String {
         if doc_line >= self.buffer.rope.len_lines() {
             return String::new();
