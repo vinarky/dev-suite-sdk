@@ -192,6 +192,7 @@ pub struct RenderEngine {
     sender: Sender<RenderCommand>,
     selection_coords: Arc<Mutex<SelectionCoords>>,
     hit_test_snapshot: Arc<Mutex<HitTestSnapshot>>,
+    custom_fonts: Arc<Mutex<Vec<Vec<u8>>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -200,6 +201,7 @@ impl RenderEngine {
         let (sender, receiver) = mpsc::channel();
         let selection_coords = Arc::new(Mutex::new(SelectionCoords::default()));
         let hit_test_snapshot = Arc::new(Mutex::new(HitTestSnapshot::default()));
+        let custom_fonts = Arc::new(Mutex::new(Vec::new()));
         let sel_clone = Arc::clone(&selection_coords);
         let hit_clone = Arc::clone(&hit_test_snapshot);
         let thread = thread::Builder::new()
@@ -210,18 +212,47 @@ impl RenderEngine {
             sender,
             selection_coords,
             hit_test_snapshot,
+            custom_fonts,
             thread: Some(thread),
         }
     }
 
     pub fn load_font_bytes(&self, bytes: Vec<u8>) {
-        HIT_TEST_FONT_SYSTEM.with(|fs_cell| {
-            fs_cell.borrow_mut().db_mut().load_font_data(bytes.clone());
-        });
+        self.custom_fonts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(bytes.clone());
         let _ = self.sender.send(RenderCommand::LoadFont(bytes));
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let fonts_to_load = {
+            let fonts = self
+                .custom_fonts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if fonts.is_empty() {
+                None
+            } else {
+                HIT_TEST_LOADED_FONTS.with(|count| {
+                    let loaded = count.get();
+                    if loaded < fonts.len() {
+                        count.set(fonts.len());
+                        Some(fonts[loaded..].to_vec())
+                    } else {
+                        None
+                    }
+                })
+            }
+        };
+        if let Some(new_fonts) = fonts_to_load {
+            HIT_TEST_FONT_SYSTEM.with(|fs_cell| {
+                let mut fs = fs_cell.borrow_mut();
+                for font_bytes in new_fonts {
+                    fs.db_mut().load_font_data(font_bytes);
+                }
+            });
+        }
         let snap = self
             .hit_test_snapshot
             .lock()
@@ -1339,6 +1370,7 @@ fn draw_frame(
 
 thread_local! {
     static HIT_TEST_FONT_SYSTEM: RefCell<FontSystem> = RefCell::new(create_font_system());
+    static HIT_TEST_LOADED_FONTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub fn hit_test_wrapped_line_byte_col(
