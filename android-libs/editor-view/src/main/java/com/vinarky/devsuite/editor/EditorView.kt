@@ -363,8 +363,8 @@ class EditorView @JvmOverloads constructor(
         if (event.action != KeyEvent.ACTION_DOWN) return false
         if (!hasFocus()) {
             requestFocus()
+            editor.setFocused(true)
         }
-        editor.setFocused(true)
         val shift = event.isShiftPressed
         val ctrl = event.isCtrlPressed
         when (event.keyCode) {
@@ -832,6 +832,10 @@ class EditorView @JvmOverloads constructor(
         if (ok) notifyTextChanged()
         return ok
     }
+
+    fun canUndo(): Boolean = editor.canUndo()
+
+    fun canRedo(): Boolean = editor.canRedo()
 
     fun undo(): Boolean {
         clearComposingRange()

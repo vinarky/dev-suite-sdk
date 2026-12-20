@@ -244,6 +244,18 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun canUndo(): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeCanUndo(handle)
+    }
+
+    @Synchronized
+    fun canRedo(): Boolean {
+        val handle = pointer
+        return handle != 0L && nativeCanRedo(handle)
+    }
+
+    @Synchronized
     fun undo(): Boolean {
         val handle = pointer
         return handle != 0L && nativeUndo(handle)
@@ -515,6 +527,8 @@ class EditorNativeHandle private constructor() : NativeHandle {
         beforeUtf16: Int,
         afterUtf16: Int,
     ): Boolean
+    private external fun nativeCanUndo(pointer: Long): Boolean
+    private external fun nativeCanRedo(pointer: Long): Boolean
     private external fun nativeUndo(pointer: Long): Boolean
     private external fun nativeRedo(pointer: Long): Boolean
     private external fun nativeGetCursorUtf16(pointer: Long): Int

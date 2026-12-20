@@ -981,11 +981,54 @@ impl EditorDocument {
             self.buffer.rope.insert(start_char, replacement);
         }
 
-        self.buffer.undo_stack.push(Edit {
-            byte_offset: start_byte,
-            removed,
-            inserted: replacement.to_owned(),
-        });
+        let merged = if let Some(prev) = self.buffer.undo_stack.last_mut() {
+            let is_single_insert = removed.is_empty()
+                && replacement.chars().count() == 1
+                && !replacement.starts_with('\n')
+                && !replacement.starts_with('\r');
+            let is_single_backspace = replacement.is_empty()
+                && removed.chars().count() == 1
+                && !removed.starts_with('\n')
+                && !removed.starts_with('\r');
+
+            if is_single_insert
+                && prev.removed.is_empty()
+                && !prev.inserted.is_empty()
+                && !prev.inserted.contains('\n')
+                && prev.byte_offset + prev.inserted.len() == start_byte
+                && prev.inserted.len() < 128
+            {
+                let prev_ws = prev.inserted.ends_with(char::is_whitespace);
+                let next_ws = replacement.starts_with(char::is_whitespace);
+                if prev_ws == next_ws {
+                    prev.inserted.push_str(replacement);
+                    true
+                } else {
+                    false
+                }
+            } else if is_single_backspace
+                && prev.inserted.is_empty()
+                && !prev.removed.is_empty()
+                && !prev.removed.contains('\n')
+                && prev.byte_offset == end_byte
+                && prev.removed.len() < 128
+            {
+                prev.byte_offset = start_byte;
+                prev.removed.insert_str(0, &removed);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !merged {
+            self.buffer.undo_stack.push(Edit {
+                byte_offset: start_byte,
+                removed,
+                inserted: replacement.to_owned(),
+            });
+        }
         self.buffer.redo_stack.clear();
 
         self.apply_tree_edit(
@@ -1051,6 +1094,14 @@ impl EditorDocument {
         let start_byte = self.utf16_to_byte(start_utf16)?;
         let end_byte = self.utf16_to_byte(end_utf16)?;
         self.replace_bytes(start_byte, end_byte, replacement)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.buffer.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.buffer.redo_stack.is_empty()
     }
 
     pub fn undo(&mut self) -> Result<bool, DocumentError> {

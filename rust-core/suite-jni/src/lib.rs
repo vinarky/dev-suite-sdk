@@ -1012,6 +1012,36 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeD
 
 #[allow(non_snake_case)]
 #[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCanUndo(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| session.doc().can_undo())
+            .filter(|v| *v)
+            .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeCanRedo(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| session.doc().can_redo())
+            .filter(|v| *v)
+            .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
 pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeUndo(
     _env: JNIEnv,
     _this: JObject,
@@ -1653,8 +1683,67 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeM
             match direction {
                 0 => session.doc_mut().move_cursor_horizontal(-1, extend),
                 1 => session.doc_mut().move_cursor_horizontal(1, extend),
-                2 => session.doc_mut().move_cursor_vertical(-1, extend),
-                3 => session.doc_mut().move_cursor_vertical(1, extend),
+                2 | 3 => {
+                    let delta = if direction == 2 { -1 } else { 1 };
+                    if session.doc().soft_wrap() {
+                        let eff = session.effective_density();
+                        let font_size = 14.0 * eff;
+                        let doc_lines = session.doc().line_count().max(1);
+                        let digits = doc_lines.to_string().len().max(2) as f32;
+                        let gutter_width = (digits + 2.5) * (font_size * 0.62);
+                        let wrap_width = (session.viewport_width - gutter_width - font_size)
+                            .max(font_size * 4.0);
+                        let approx_char_w = (font_size * 0.6).max(1.0);
+                        let max_cols = (wrap_width / approx_char_w).floor().max(1.0) as usize;
+
+                        let (cur_line, cur_byte_col) = session.doc().cursor_line_col();
+                        let cur_text = session.doc().line_text_at(cur_line);
+                        let mut safe_byte = cur_byte_col.min(cur_text.len());
+                        while safe_byte > 0 && !cur_text.is_char_boundary(safe_byte) {
+                            safe_byte -= 1;
+                        }
+                        let cur_chars = cur_text.chars().count();
+                        let col_chars = cur_text[..safe_byte].chars().count();
+                        let sub_row = col_chars / max_cols;
+                        let sub_col = col_chars % max_cols;
+
+                        let char_to_byte = |s: &str, ch_idx: usize| -> usize {
+                            s.char_indices()
+                                .nth(ch_idx)
+                                .map(|(b, _)| b)
+                                .unwrap_or(s.len())
+                        };
+
+                        if delta > 0 {
+                            let next_start = (sub_row + 1) * max_cols;
+                            if next_start < cur_chars || (next_start == cur_chars && cur_chars > 0 && col_chars < cur_chars) {
+                                let target_char = (next_start + sub_col).min(cur_chars);
+                                let target_byte = char_to_byte(&cur_text, target_char);
+                                let _ = session.doc_mut().move_cursor_to_line_byte_col(cur_line, target_byte);
+                            } else if cur_line + 1 < doc_lines {
+                                let next_line = cur_line + 1;
+                                let next_text = session.doc().line_text_at(next_line);
+                                let next_chars = next_text.chars().count();
+                                let target_byte = char_to_byte(&next_text, sub_col.min(next_chars));
+                                let _ = session.doc_mut().move_cursor_to_line_byte_col(next_line, target_byte);
+                            }
+                        } else if sub_row > 0 {
+                            let target_char = (sub_row - 1) * max_cols + sub_col;
+                            let target_byte = char_to_byte(&cur_text, target_char.min(cur_chars));
+                            let _ = session.doc_mut().move_cursor_to_line_byte_col(cur_line, target_byte);
+                        } else if cur_line > 0 {
+                            let prev_line = cur_line - 1;
+                            let prev_text = session.doc().line_text_at(prev_line);
+                            let prev_chars = prev_text.chars().count();
+                            let prev_last_row = prev_chars.saturating_sub(1) / max_cols;
+                            let target_char = (prev_last_row * max_cols + sub_col).min(prev_chars);
+                            let target_byte = char_to_byte(&prev_text, target_char);
+                            let _ = session.doc_mut().move_cursor_to_line_byte_col(prev_line, target_byte);
+                        }
+                    } else {
+                        session.doc_mut().move_cursor_vertical(delta, extend);
+                    }
+                }
                 4 => session.doc_mut().move_cursor_line_boundary(false, extend),
                 5 => session.doc_mut().move_cursor_line_boundary(true, extend),
                 _ => return,
