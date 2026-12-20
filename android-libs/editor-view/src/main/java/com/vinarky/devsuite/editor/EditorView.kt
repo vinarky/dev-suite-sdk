@@ -78,13 +78,10 @@ class EditorView @JvmOverloads constructor(
                 if (!scroller.isFinished) {
                     scroller.abortAnimation()
                 }
-                if (!hasFocus()) {
-                    requestFocus()
-                }
                 return true
             }
 
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
                 clearComposingRange()
                 dismissActionMode()
                 if (editor.toggleFoldAtPoint(e.x, e.y)) {
@@ -93,10 +90,14 @@ class EditorView @JvmOverloads constructor(
                 }
                 editor.tapAt(e.x, e.y)
                 updateSelectionHandles()
-                requestFocus()
+                if (!hasFocus()) {
+                    requestFocus()
+                }
                 showSoftInput()
                 return true
             }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean = true
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 clearComposingRange()
@@ -181,7 +182,13 @@ class EditorView @JvmOverloads constructor(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
         }
-        setBackgroundColor(editor.getThemeBackgroundArgb())
+        val isNight = (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        editor.setTheme(if (isNight) "one_dark" else "one_light")
+        if (background == null) {
+            setBackgroundColor(editor.getThemeBackgroundArgb())
+        }
         installRenderSurface()
         addView(startHandle, LayoutParams(handleSizePx, handleSizePx))
         addView(endHandle, LayoutParams(handleSizePx, handleSizePx))
@@ -426,7 +433,27 @@ class EditorView @JvmOverloads constructor(
 
     fun setThemeJson(json: String): Boolean {
         val ok = editor.setThemeJson(json)
-        if (ok) setBackgroundColor(editor.getThemeBackgroundArgb())
+        if (ok) {
+            setBackgroundColor(editor.getThemeBackgroundArgb())
+            val cursorMatch = Regex(""""cursor"\s*:\s*"#([0-9A-Fa-f]{6,8})"""").find(json)
+            if (cursorMatch != null) {
+                val hex = cursorMatch.groupValues[1]
+                val parsed = if (hex.length == 8) {
+                    runCatching {
+                        val r = hex.substring(0, 2).toInt(16)
+                        val g = hex.substring(2, 4).toInt(16)
+                        val b = hex.substring(4, 6).toInt(16)
+                        Color.argb(255, r, g, b)
+                    }.getOrNull()
+                } else {
+                    runCatching { Color.parseColor("#$hex") }.getOrNull()
+                }
+                if (parsed != null) {
+                    (startHandle.background as? GradientDrawable)?.setColor(parsed)
+                    (endHandle.background as? GradientDrawable)?.setColor(parsed)
+                }
+            }
+        }
         return ok
     }
 
@@ -468,12 +495,29 @@ class EditorView @JvmOverloads constructor(
 
     fun getSelectionCoords(): FloatArray = editor.getSelectionCoords()
 
+    private fun resolveHandleAccentColor(): Int {
+        val tv = android.util.TypedValue()
+        return if (context.theme.resolveAttribute(android.R.attr.colorAccent, tv, true)) {
+            tv.data
+        } else {
+            Color.parseColor("#00695C")
+        }
+    }
+
     private fun createSelectionHandleView(isStart: Boolean): View {
         val density = resources.displayMetrics.density
+        val r = handleSizePx * 0.5f
         val drawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#61AFEF"))
-            setStroke((2f * density).toInt().coerceAtLeast(2), Color.WHITE)
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = if (isStart) {
+                // Teardrop pointing to top-right (selection start edge)
+                floatArrayOf(r, r, 0f, 0f, r, r, r, r)
+            } else {
+                // Teardrop pointing to top-left (selection end edge)
+                floatArrayOf(0f, 0f, r, r, r, r, r, r)
+            }
+            setColor(resolveHandleAccentColor())
+            setStroke((1.5f * density).toInt().coerceAtLeast(2), Color.WHITE)
         }
         return View(context).apply {
             background = drawable
@@ -629,7 +673,21 @@ class EditorView @JvmOverloads constructor(
         return editor.countMatches(pattern, useRegex)
     }
 
+    fun setSearchQuery(pattern: String, useRegex: Boolean = false) {
+        editor.setSearchQuery(pattern, useRegex)
+    }
+
+    fun getSearchStatus(): IntArray = editor.getSearchStatus()
+
+    fun replaceCurrentMatch(replacement: String): Boolean {
+        clearComposingRange()
+        val ok = editor.replaceCurrentMatch(replacement)
+        if (ok) notifyTextChanged()
+        return ok
+    }
+
     fun clearSearch() {
+        editor.clearSearchQuery()
         val cursor = editor.getCursorUtf16()
         editor.setSelectionUtf16(cursor, cursor)
     }

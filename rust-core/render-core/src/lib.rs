@@ -895,7 +895,9 @@ fn draw_frame(
     } - if frame.soft_wrap { 0.0 } else { frame.scroll_x };
 
     let mut line_layouts: Vec<(usize, f32, usize)> = Vec::with_capacity(frame.lines.len());
-    let mut current_y = (frame.first_visible_line as f32) * frame.line_height - frame.scroll_y;
+    let mut current_y = frame
+        .content_y_offset
+        .unwrap_or_else(|| (frame.first_visible_line as f32) * frame.line_height - frame.scroll_y);
     for line in &frame.lines {
         let doc_line_idx = line.line_number.saturating_sub(1);
         let row_count = if wrap_width.is_some() && !line.text.is_empty() {
@@ -1062,6 +1064,63 @@ fn draw_frame(
                     [0.35, 0.55, 0.85, 0.35],
                     MODE_SOLID,
                 );
+            }
+        }
+
+        for &(s_line, s_start, s_end) in &frame.search_highlights {
+            if s_line == doc_line_idx && s_start < s_end {
+                let (sx, sy) = byte_pos_map
+                    .get(&s_start.min(line.text.len()))
+                    .copied()
+                    .unwrap_or((text_origin_x, y_top));
+                let (ex, ey) = byte_pos_map
+                    .get(&s_end.min(line.text.len()))
+                    .copied()
+                    .unwrap_or((line_end_x, line_end_y));
+                let match_color = [0.95, 0.72, 0.15, 0.35];
+                if (sy - ey).abs() < 1.0 {
+                    let w = (ex - sx).max(4.0);
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        sx,
+                        sy,
+                        w,
+                        frame.line_height,
+                        [0.0, 0.0],
+                        [0.0, 0.0],
+                        match_color,
+                        MODE_SOLID,
+                    );
+                } else {
+                    let right_edge =
+                        (screen_w - frame.font_size * 0.2).max(sx + frame.font_size);
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        sx,
+                        sy,
+                        (right_edge - sx).max(4.0),
+                        frame.line_height,
+                        [0.0, 0.0],
+                        [0.0, 0.0],
+                        match_color,
+                        MODE_SOLID,
+                    );
+                    let w_end = (ex - text_origin_x).max(4.0);
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        text_origin_x,
+                        ey,
+                        w_end,
+                        frame.line_height,
+                        [0.0, 0.0],
+                        [0.0, 0.0],
+                        match_color,
+                        MODE_SOLID,
+                    );
+                }
             }
         }
 
@@ -1375,6 +1434,36 @@ fn draw_frame(
 thread_local! {
     static HIT_TEST_FONT_SYSTEM: RefCell<FontSystem> = RefCell::new(create_font_system());
     static HIT_TEST_LOADED_FONTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn measure_wrapped_row_count(
+    text: &str,
+    font_size: f32,
+    line_height: f32,
+    wrap_width: f32,
+) -> usize {
+    if text.is_empty() || wrap_width <= 0.0 {
+        return 1;
+    }
+    // Fast path: if conservative monospace upper bound fits on 1 line, skip shaping.
+    let approx_chars_per_line = (wrap_width / (font_size * 0.65)).floor().max(1.0) as usize;
+    if text.len() <= approx_chars_per_line {
+        return 1;
+    }
+    HIT_TEST_FONT_SYSTEM.with(|fs_cell| {
+        let mut font_system = fs_cell.borrow_mut();
+        let metrics = Metrics::new(font_size.max(8.0), line_height.max(10.0));
+        let mut buffer = Buffer::new(&mut font_system, metrics);
+        buffer.set_size(&mut font_system, Some(wrap_width), None);
+        buffer.set_text(
+            &mut font_system,
+            text,
+            Attrs::new().family(Family::Monospace),
+            Shaping::Advanced,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+        buffer.layout_runs().count().max(1)
+    })
 }
 
 pub fn hit_test_wrapped_line_byte_col(

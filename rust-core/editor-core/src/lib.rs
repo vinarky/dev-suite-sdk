@@ -574,6 +574,8 @@ pub struct EditorDocument {
     cached_max_line_chars: std::cell::RefCell<Option<(u64, usize)>>,
     cached_syntax_diagnostics: std::cell::RefCell<Option<(u64, Vec<DiagnosticSpan>)>>,
     cached_visible_indices: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
+    search_query: Option<(String, bool)>,
+    cached_search_matches: std::cell::RefCell<Option<(u64, String, bool, Vec<(usize, usize)>)>>,
 }
 
 impl EditorDocument {
@@ -622,7 +624,88 @@ impl EditorDocument {
             cached_max_line_chars: std::cell::RefCell::new(None),
             cached_syntax_diagnostics: std::cell::RefCell::new(None),
             cached_visible_indices: std::cell::RefCell::new(None),
+            search_query: None,
+            cached_search_matches: std::cell::RefCell::new(None),
         })
+    }
+
+    pub fn doc_revision(&self) -> u64 {
+        self.doc_revision
+    }
+
+    pub fn line_text_at(&self, doc_line: usize) -> String {
+        if doc_line >= self.buffer.rope.len_lines() {
+            return String::new();
+        }
+        let line_slice = self.buffer.rope.line(doc_line);
+        let mut chars = line_slice.len_chars();
+        if chars > 0 && line_slice.char(chars - 1) == '\n' {
+            chars -= 1;
+            if chars > 0 && line_slice.char(chars - 1) == '\r' {
+                chars -= 1;
+            }
+        }
+        line_slice.slice(..chars).to_string()
+    }
+
+    pub fn set_search_query(&mut self, pattern: &str, use_regex: bool) {
+        if pattern.is_empty() {
+            self.search_query = None;
+        } else {
+            self.search_query = Some((pattern.to_owned(), use_regex));
+        }
+    }
+
+    pub fn clear_search_query(&mut self) {
+        self.search_query = None;
+        *self.cached_search_matches.borrow_mut() = None;
+    }
+
+    fn cached_matches(&self, pattern: &str, use_regex: bool) -> Vec<(usize, usize)> {
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+        let rev = self.doc_revision;
+        if let Some((c_rev, ref c_pat, c_rx, ref v)) = *self.cached_search_matches.borrow() {
+            if c_rev == rev && c_pat == pattern && c_rx == use_regex {
+                return v.clone();
+            }
+        }
+        let matches = self.find_all(pattern, use_regex).unwrap_or_default();
+        *self.cached_search_matches.borrow_mut() =
+            Some((rev, pattern.to_owned(), use_regex, matches.clone()));
+        matches
+    }
+
+    pub fn search_status(&self) -> (usize, usize) {
+        let Some((ref pattern, use_regex)) = self.search_query else {
+            return (0, 0);
+        };
+        let matches = self.cached_matches(pattern, use_regex);
+        if matches.is_empty() {
+            return (0, 0);
+        }
+        let sel = self.selection_bytes();
+        let current = sel
+            .and_then(|pair| matches.iter().position(|&m| m == pair))
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        (current, matches.len())
+    }
+
+    pub fn replace_current_match(&mut self, replacement: &str) -> Result<bool, DocumentError> {
+        let Some((pattern, use_regex)) = self.search_query.clone() else {
+            return Ok(false);
+        };
+        let Some((sel_s, sel_e)) = self.selection_bytes() else {
+            return Ok(false);
+        };
+        let matches = self.cached_matches(&pattern, use_regex);
+        if !matches.contains(&(sel_s, sel_e)) {
+            return Ok(false);
+        }
+        self.replace_bytes(sel_s, sel_e, replacement)?;
+        Ok(true)
     }
 
     fn bump_revision(&mut self) {
@@ -1318,6 +1401,25 @@ impl EditorDocument {
         start_visual_row: Option<usize>,
         max_scroll_y_override: Option<f32>,
     ) -> RenderFrame {
+        self.build_render_frame_window(
+            scroll_x,
+            scroll_y,
+            viewport_height,
+            density,
+            start_visual_row.map(|s| (s, usize::MAX, 0.0)),
+            max_scroll_y_override,
+        )
+    }
+
+    pub fn build_render_frame_window(
+        &self,
+        scroll_x: f32,
+        scroll_y: f32,
+        viewport_height: f32,
+        density: f32,
+        window_override: Option<(usize, usize, f32)>,
+        max_scroll_y_override: Option<f32>,
+    ) -> RenderFrame {
         let scale = density.max(1.0);
         let font_size = 14.0 * scale;
         let line_height = font_size * 1.45;
@@ -1327,15 +1429,18 @@ impl EditorDocument {
             .unwrap_or_else(|| ((total_visual_lines as f32) * line_height - viewport_height).max(0.0));
         let clamped_scroll_y = scroll_y.clamp(0.0, max_scroll_y.max(0.0));
 
-        let first_visible_row = start_visual_row
-            .unwrap_or_else(|| (clamped_scroll_y / line_height).floor().max(0.0) as usize)
-            .min(total_visual_lines.saturating_sub(1));
-        let last_visible_row = if start_visual_row.is_some() {
-            total_visual_lines
-        } else {
-            let visible_count = ((viewport_height / line_height).ceil().max(1.0) as usize) + 2;
-            (first_visible_row + visible_count).min(total_visual_lines)
-        };
+        let (first_visible_row, last_visible_row, content_y_offset) =
+            if let Some((start_r, end_r, y_off)) = window_override {
+                let s = start_r.min(total_visual_lines.saturating_sub(1));
+                let e = end_r.min(total_visual_lines).max(s + 1);
+                (s, e, Some(y_off))
+            } else {
+                let s = (clamped_scroll_y / line_height).floor().max(0.0) as usize;
+                let s = s.min(total_visual_lines.saturating_sub(1));
+                let visible_count = ((viewport_height / line_height).ceil().max(1.0) as usize) + 2;
+                let e = (s + visible_count).min(total_visual_lines);
+                (s, e, None)
+            };
 
         let first_doc_line = visible_indices
             .get(first_visible_row)
@@ -1436,6 +1541,34 @@ impl EditorDocument {
             .filter(|d| d.line >= first_doc_line && d.line <= last_doc_line)
             .collect();
 
+        let mut search_highlights = Vec::new();
+        if let Some((ref pattern, use_regex)) = self.search_query {
+            let matches = self.cached_matches(pattern, use_regex);
+            for (ms, me) in matches {
+                if me <= range_start_byte {
+                    continue;
+                }
+                if ms >= range_end_byte {
+                    break;
+                }
+                let start_line = self.buffer.rope.byte_to_line(ms);
+                let end_line = self.buffer.rope.byte_to_line(me.saturating_sub(1).max(ms));
+                for ln in start_line.max(first_doc_line)..=end_line.min(last_doc_line) {
+                    let ls = self.buffer.rope.line_to_byte(ln);
+                    let le = if ln + 1 < doc_total_lines {
+                        self.buffer.rope.line_to_byte(ln + 1)
+                    } else {
+                        self.buffer.len_bytes()
+                    };
+                    let s = ms.max(ls).saturating_sub(ls);
+                    let e = me.min(le).saturating_sub(ls);
+                    if s < e {
+                        search_highlights.push((ln, s, e));
+                    }
+                }
+            }
+        }
+
         RenderFrame {
             lines,
             total_lines: total_visual_lines,
@@ -1454,6 +1587,8 @@ impl EditorDocument {
             diagnostics: visible_diagnostics,
             folds,
             matching_brackets: self.matching_bracket_positions(),
+            search_highlights,
+            content_y_offset,
             background: self.theme.background,
             gutter_background: self.theme.gutter_background,
             gutter_text: self.theme.gutter_text,
@@ -1528,9 +1663,23 @@ impl EditorDocument {
     ) -> Result<usize, DocumentError> {
         let matches = self.find_all(pattern, use_regex)?;
         let count = matches.len();
-        for (start, end) in matches.into_iter().rev() {
-            self.replace_bytes(start, end, replacement)?;
+        if count == 0 {
+            return Ok(0);
         }
+        let first_start = matches[0].0;
+        let last_end = matches[count - 1].1;
+        let content = self.text();
+        let mut combined = String::with_capacity(
+            (last_end - first_start).saturating_add(count * replacement.len()),
+        );
+        let mut cursor = first_start;
+        for (start, end) in matches {
+            combined.push_str(&content[cursor..start]);
+            combined.push_str(replacement);
+            cursor = end;
+        }
+        combined.push_str(&content[cursor..last_end]);
+        self.replace_bytes(first_start, last_end, &combined)?;
         Ok(count)
     }
 
@@ -1567,6 +1716,7 @@ impl EditorDocument {
         let start_utf16 = content[..start_byte].encode_utf16().count();
         let end_utf16 = content[..end_byte].encode_utf16().count();
         self.set_selection_utf16(start_utf16, end_utf16)?;
+        self.search_query = Some((pattern.to_owned(), use_regex));
         Ok(true)
     }
 

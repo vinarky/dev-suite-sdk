@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use render_core::{hit_test_wrapped_line_byte_col, RenderEngine};
+use render_core::{hit_test_wrapped_line_byte_col, measure_wrapped_row_count, RenderEngine};
 use shared_abi::{SuiteEvent, SuiteEventBus};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
@@ -30,6 +30,8 @@ struct EditorSession {
     font_scale: f32,
     bottom_padding_px: f32,
     is_focused: bool,
+    wrap_prefix_rows: Vec<usize>,
+    wrap_cache_key: (u64, u32, u32),
 }
 
 impl EditorSession {
@@ -47,6 +49,8 @@ impl EditorSession {
             font_scale: 1.0,
             bottom_padding_px: 0.0,
             is_focused: false,
+            wrap_prefix_rows: Vec::new(),
+            wrap_cache_key: (0, 0, 0),
         })
     }
 
@@ -66,30 +70,82 @@ impl EditorSession {
         (self.density * self.font_scale).max(1.0)
     }
 
-    fn max_scroll_y(&self) -> f32 {
+    fn ensure_wrap_prefix(&mut self) -> (f32, f32) {
         let eff = self.effective_density();
         let font_size = 14.0 * eff;
         let line_height = font_size * 1.45;
-        let visible_lines = self.doc().visible_line_count().max(1);
+        let doc_lines = self.doc().line_count().max(1);
+        let digits = doc_lines.to_string().len().max(2) as f32;
+        let gutter_width = (digits + 2.5) * (font_size * 0.62);
+        let wrap_width = (self.viewport_width - gutter_width - font_size).max(font_size * 4.0);
+        let key = (
+            self.doc().doc_revision(),
+            wrap_width.to_bits(),
+            font_size.to_bits(),
+        );
+        if self.wrap_cache_key != key || self.wrap_prefix_rows.is_empty() {
+            let visible = self.doc().visible_line_indices();
+            let mut prefix = Vec::with_capacity(visible.len() + 1);
+            prefix.push(0);
+            let mut acc = 0usize;
+            for doc_line in visible {
+                let text = self.doc().line_text_at(doc_line);
+                let rows = measure_wrapped_row_count(&text, font_size, line_height, wrap_width);
+                acc += rows.max(1);
+                prefix.push(acc);
+            }
+            self.wrap_prefix_rows = prefix;
+            self.wrap_cache_key = key;
+        }
+        (font_size, line_height)
+    }
+
+    fn max_scroll_y(&mut self) -> f32 {
+        let eff = self.effective_density();
+        let font_size = 14.0 * eff;
+        let line_height = font_size * 1.45;
         let content_h = if self.doc().soft_wrap() {
-            self.renderer
-                .total_content_height()
-                .unwrap_or_else(|| (visible_lines as f32) * line_height)
+            self.ensure_wrap_prefix();
+            let total_rows = self.wrap_prefix_rows.last().copied().unwrap_or(1).max(1);
+            (total_rows as f32) * line_height
         } else {
+            let visible_lines = self.doc().visible_line_count().max(1);
             (visible_lines as f32) * line_height
         };
         (content_h + self.bottom_padding_px - self.viewport_height).max(0.0)
     }
 
-    fn render_now(&self) {
-        let start_row = if self.doc().soft_wrap() { Some(0) } else { None };
-        let frame = self.doc().build_render_frame_with_range(
+    fn render_now(&mut self) {
+        let max_scroll_y = self.max_scroll_y();
+        let window_override = if self.doc().soft_wrap() {
+            let (_, line_height) = self.ensure_wrap_prefix();
+            let clamped_y = self.scroll_y.clamp(0.0, max_scroll_y);
+            let n = self.wrap_prefix_rows.len().saturating_sub(1).max(1);
+            let target_row = (clamped_y / line_height).floor().max(0.0) as usize;
+            let first_idx = self
+                .wrap_prefix_rows
+                .partition_point(|&r| r <= target_row)
+                .saturating_sub(1)
+                .min(n - 1);
+            let end_row =
+                (((clamped_y + self.viewport_height) / line_height).ceil().max(1.0) as usize) + 2;
+            let last_idx = self
+                .wrap_prefix_rows
+                .partition_point(|&r| r < end_row)
+                .saturating_add(1)
+                .min(n);
+            let y_offset = (self.wrap_prefix_rows[first_idx] as f32) * line_height - clamped_y;
+            Some((first_idx, last_idx, y_offset))
+        } else {
+            None
+        };
+        let frame = self.doc().build_render_frame_window(
             self.scroll_x,
             self.scroll_y,
             self.viewport_height,
             self.effective_density(),
-            start_row,
-            Some(self.max_scroll_y()),
+            window_override,
+            Some(max_scroll_y),
         );
         self.renderer.submit_frame(frame);
     }
@@ -614,6 +670,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeS
         };
         let theme = match theme_name.trim().to_lowercase().as_str() {
             "nord" => SuiteTheme::nord(),
+            "one_light" | "light" => SuiteTheme::one_light(),
             _ => SuiteTheme::one_dark(),
         };
         with_session(pointer, |session| {
@@ -1102,6 +1159,98 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeC
         .unwrap_or(0)
     }))
     .unwrap_or(0)
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeSetSearchQuery(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    pattern: JString,
+    use_regex: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(pattern) = java_string(&env, &pattern) else {
+            return;
+        };
+        with_session(pointer, |session| {
+            session
+                .doc_mut()
+                .set_search_query(&pattern, use_regex == JNI_TRUE);
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeClearSearch(
+    _env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        with_session(pointer, |session| {
+            session.doc_mut().clear_search_query();
+            session.render_now();
+        });
+    }));
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeGetSearchStatus(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+) -> jni::sys::jintArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some((current, total)) = with_session(pointer, |session| session.doc().search_status())
+        else {
+            return std::ptr::null_mut();
+        };
+        let Ok(arr) = env.new_int_array(2) else {
+            return std::ptr::null_mut();
+        };
+        if env
+            .set_int_array_region(&arr, 0, &[current as jint, total as jint])
+            .is_err()
+        {
+            return std::ptr::null_mut();
+        }
+        arr.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_EditorNativeHandle_nativeReplaceCurrentMatch(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    replacement: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(replacement) = java_string(&env, &replacement) else {
+            return JNI_FALSE;
+        };
+        with_session(pointer, |session| {
+            let ok = session
+                .doc_mut()
+                .replace_current_match(&replacement)
+                .unwrap_or(false);
+            if ok {
+                session.ensure_cursor_visible();
+                session.render_now();
+            }
+            ok
+        })
+        .filter(|ok| *ok)
+        .map_or(JNI_FALSE, |_| JNI_TRUE)
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[allow(non_snake_case)]
@@ -1790,6 +1939,7 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_TerminalNativeHandle_nativ
         };
         let theme = match theme_name.trim().to_lowercase().as_str() {
             "nord" => SuiteTheme::nord(),
+            "one_light" | "light" => SuiteTheme::one_light(),
             _ => SuiteTheme::one_dark(),
         };
         with_terminal(pointer, |session| {

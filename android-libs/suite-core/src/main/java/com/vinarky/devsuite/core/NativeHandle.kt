@@ -301,6 +301,30 @@ class EditorNativeHandle private constructor() : NativeHandle {
     }
 
     @Synchronized
+    fun setSearchQuery(pattern: String, useRegex: Boolean = false) {
+        val ptr = pointer
+        if (ptr != 0L) nativeSetSearchQuery(ptr, pattern, useRegex)
+    }
+
+    @Synchronized
+    fun clearSearchQuery() {
+        val ptr = pointer
+        if (ptr != 0L) nativeClearSearch(ptr)
+    }
+
+    @Synchronized
+    fun getSearchStatus(): IntArray {
+        val ptr = pointer
+        return if (ptr == 0L) intArrayOf(0, 0) else (nativeGetSearchStatus(ptr) ?: intArrayOf(0, 0))
+    }
+
+    @Synchronized
+    fun replaceCurrentMatch(replacement: String): Boolean {
+        val ptr = pointer
+        return ptr != 0L && nativeReplaceCurrentMatch(ptr, replacement)
+    }
+
+    @Synchronized
     fun getScrollY(): Float {
         val ptr = pointer
         return if (ptr == 0L) 0f else nativeGetScrollY(ptr)
@@ -513,6 +537,14 @@ class EditorNativeHandle private constructor() : NativeHandle {
         pattern: String,
         useRegex: Boolean,
     ): Int
+    private external fun nativeSetSearchQuery(
+        pointer: Long,
+        pattern: String,
+        useRegex: Boolean,
+    )
+    private external fun nativeClearSearch(pointer: Long)
+    private external fun nativeGetSearchStatus(pointer: Long): IntArray?
+    private external fun nativeReplaceCurrentMatch(pointer: Long, replacement: String): Boolean
     private external fun nativeGetScrollY(pointer: Long): Float
     private external fun nativeSetScrollY(pointer: Long, y: Float)
     private external fun nativeSetBottomPaddingPx(pointer: Long, bottomPx: Float)
