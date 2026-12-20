@@ -146,16 +146,41 @@ impl<'a> PdfDocument<'a> {
             .get(page_index as PdfPageIndex)
             .map_err(|_| PdfError::InvalidPage(page_index))?;
 
+        let req_w = width_px.max(1);
+        let req_h = height_px.max(1);
         let config = PdfRenderConfig::new()
-            .set_target_width(width_px.max(1) as Pixels)
-            .set_maximum_height(height_px.max(1) as Pixels)
+            .set_target_width(req_w as Pixels)
+            .set_maximum_height(req_h as Pixels)
             .set_format(PdfBitmapFormat::BGRA);
 
         let bitmap = page
             .render_with_config(&config)
             .map_err(|e| PdfError::Render(e.to_string()))?;
 
-        let mut rgba = bitmap.as_rgba_bytes();
+        let actual_w = (bitmap.width() as usize).max(1);
+        let actual_h = (bitmap.height() as usize).max(1);
+        let src_rgba = bitmap.as_rgba_bytes();
+
+        // Always emit exact (req_w x req_h) RGBA stride so Android Bitmap never shears
+        // when PDFium rounds actual_w down by 1px to preserve aspect ratio.
+        let mut rgba = if actual_w == req_w as usize && actual_h == req_h as usize {
+            src_rgba
+        } else {
+            let dst_w = req_w as usize;
+            let dst_h = req_h as usize;
+            let mut out = vec![255u8; dst_w * dst_h * 4];
+            let copy_w = actual_w.min(dst_w) * 4;
+            let copy_h = actual_h.min(dst_h);
+            for y in 0..copy_h {
+                let s_off = y * actual_w * 4;
+                let d_off = y * dst_w * 4;
+                if s_off + copy_w <= src_rgba.len() && d_off + copy_w <= out.len() {
+                    out[d_off..d_off + copy_w].copy_from_slice(&src_rgba[s_off..s_off + copy_w]);
+                }
+            }
+            out
+        };
+
         apply_color_mode_rgba(&mut rgba, color_mode);
         Ok(rgba)
     }
