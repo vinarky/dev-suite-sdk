@@ -851,8 +851,9 @@ class EditorView @JvmOverloads constructor(
         val existingPopup = activeAutocompletePopup
         val existingAdapter = activeAutocompleteAdapter
         if (existingPopup != null && existingPopup.isShowing && existingAdapter != null) {
-            activeAutocompleteItems.clear()
-            activeAutocompleteItems.addAll(merged)
+            existingAdapter.setNotifyOnChange(false)
+            existingAdapter.clear()
+            existingAdapter.addAll(merged)
             existingAdapter.notifyDataSetChanged()
             existingPopup.width = popupW
             existingPopup.height = popupH
@@ -869,7 +870,7 @@ class EditorView @JvmOverloads constructor(
                 convertView: View?,
                 parent: android.view.ViewGroup,
             ): View {
-                val item = merged[position]
+                val item = getItem(position) ?: CompletionCandidate("", "")
                 val row = (convertView as? android.widget.LinearLayout) ?: android.widget.LinearLayout(context).apply {
                     orientation = android.widget.LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
@@ -950,6 +951,14 @@ class EditorView @JvmOverloads constructor(
                     notifyTextChanged()
                 }
                 dismissAutocompletePopup()
+            }
+            setOnDismissListener {
+                if (activeAutocompletePopup === this) {
+                    activeAutocompletePopup = null
+                    activeAutocompleteAdapter = null
+                    activeAutocompleteItems.clear()
+                    activeAutocompletePrefix = ""
+                }
             }
         }
         activeAutocompleteAdapter = adapter
