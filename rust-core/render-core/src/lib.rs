@@ -428,6 +428,7 @@ fn render_loop(
     let mut is_focused = false;
     let mut cursor_visible = false;
     let mut last_blink = Instant::now();
+    let mut last_cursor_pos: Option<(Option<usize>, usize)> = None;
 
     loop {
         let mut pending = Vec::new();
@@ -479,9 +480,13 @@ fn render_loop(
                     should_draw = true;
                 }
                 RenderCommand::Render(frame) => {
+                    let cur_pos = (frame.cursor_line, frame.cursor_byte_in_line);
+                    if last_cursor_pos != Some(cur_pos) {
+                        last_cursor_pos = Some(cur_pos);
+                        cursor_visible = is_focused;
+                        last_blink = Instant::now();
+                    }
                     latest_frame = Some(frame);
-                    cursor_visible = is_focused;
-                    last_blink = Instant::now();
                     should_draw = true;
                 }
                 RenderCommand::DetachSurface(signal) => {
@@ -981,6 +986,7 @@ fn draw_frame(
         }
     }
 
+    let mut cursor_quad: Option<(f32, f32, f32, f32)> = None;
     let gutter_fg_base = vertices.len() as u32;
     vertices.extend_from_slice(&gutter_fg_vertices);
     indices.extend(gutter_fg_indices.iter().map(|i| i + gutter_fg_base));
@@ -1283,18 +1289,12 @@ fn draw_frame(
                     .copied()
                     .unwrap_or((line_end_x, line_end_y))
             };
-            push_quad(
-                &mut vertices,
-                &mut indices,
+            cursor_quad = Some((
                 caret_x,
                 caret_y + (frame.line_height * 0.1),
                 (frame.font_size * 0.08).max(2.0),
                 frame.line_height * 0.8,
-                [0.0, 0.0],
-                [0.0, 0.0],
-                frame.cursor_color.to_normalized_f32(),
-                MODE_SOLID,
-            );
+            ));
         }
     }
 
@@ -1321,6 +1321,21 @@ fn draw_frame(
     let fg_base = vertices.len() as u32;
     vertices.extend_from_slice(&fg_vertices);
     indices.extend(fg_indices.iter().map(|i| i + fg_base));
+
+    if let Some((cx, cy, cw, ch)) = cursor_quad {
+        push_quad(
+            &mut vertices,
+            &mut indices,
+            cx,
+            cy,
+            cw,
+            ch,
+            [0.0, 0.0],
+            [0.0, 0.0],
+            frame.cursor_color.to_normalized_f32(),
+            MODE_SOLID,
+        );
+    }
 
     let view = output
         .texture

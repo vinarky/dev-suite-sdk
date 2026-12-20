@@ -35,6 +35,51 @@ class PdfNativeHandle private constructor(pdfPath: String, pdfiumLibPath: String
     }
 
     @Synchronized
+    fun renderTileRgba(
+        pageIndex: Int,
+        fullWidthPx: Int,
+        fullHeightPx: Int,
+        tileXPx: Int,
+        tileYPx: Int,
+        tileWidthPx: Int,
+        tileHeightPx: Int,
+        colorMode: ColorMode = ColorMode.NORMAL,
+    ): ByteArray? {
+        val ptr = pointer
+        return if (ptr == 0L) {
+            null
+        } else {
+            nativeRenderTileRgba(
+                ptr,
+                pageIndex,
+                fullWidthPx,
+                fullHeightPx,
+                tileXPx,
+                tileYPx,
+                tileWidthPx,
+                tileHeightPx,
+                colorMode.value,
+            )
+        }
+    }
+
+    @Synchronized
+    fun selectTextRangeJson(
+        pageIndex: Int,
+        x1Pt: Float,
+        y1Pt: Float,
+        x2Pt: Float,
+        y2Pt: Float,
+    ): String {
+        val ptr = pointer
+        return if (ptr == 0L) {
+            "{\"text\":\"\",\"rects\":[]}"
+        } else {
+            nativeSelectTextRangeJson(ptr, pageIndex, x1Pt, y1Pt, x2Pt, y2Pt) ?: "{\"text\":\"\",\"rects\":[]}"
+        }
+    }
+
+    @Synchronized
     fun extractPageText(pageIndex: Int): String {
         val ptr = pointer
         return if (ptr == 0L) "" else nativeExtractPageText(ptr, pageIndex).orEmpty()
@@ -108,6 +153,25 @@ class PdfNativeHandle private constructor(pdfPath: String, pdfiumLibPath: String
         heightPx: Int,
         colorMode: Int,
     ): ByteArray?
+    private external fun nativeRenderTileRgba(
+        pointer: Long,
+        pageIndex: Int,
+        fullWidthPx: Int,
+        fullHeightPx: Int,
+        tileXPx: Int,
+        tileYPx: Int,
+        tileWidthPx: Int,
+        tileHeightPx: Int,
+        colorMode: Int,
+    ): ByteArray?
+    private external fun nativeSelectTextRangeJson(
+        pointer: Long,
+        pageIndex: Int,
+        x1Pt: Float,
+        y1Pt: Float,
+        x2Pt: Float,
+        y2Pt: Float,
+    ): String?
     private external fun nativeExtractPageText(pointer: Long, pageIndex: Int): String?
     private external fun nativeExtractTextInRect(
         pointer: Long,

@@ -39,7 +39,7 @@ import com.vinarky.devsuite.core.EditorNativeHandle
 class EditorView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-    private var useTextureView: Boolean = false,
+    private var useTextureView: Boolean = true,
 ) : FrameLayout(context, attrs), AutoCloseable {
 
     private val editor = EditorNativeHandle.create()
@@ -186,7 +186,18 @@ class EditorView @JvmOverloads constructor(
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         editor.setTheme(if (isNight) "one_dark" else "one_light")
-        if (background == null) {
+        val typedValue = android.util.TypedValue()
+        val surfaceAttrId = context.resources.getIdentifier("colorSurface", "attr", context.packageName)
+        if (surfaceAttrId != 0 && context.theme.resolveAttribute(surfaceAttrId, typedValue, true)) {
+            val surfaceArgb = if (typedValue.resourceId != 0) {
+                context.getColor(typedValue.resourceId)
+            } else {
+                typedValue.data
+            }
+            if (background == null) {
+                setBackgroundColor(surfaceArgb)
+            }
+        } else if (background == null) {
             setBackgroundColor(editor.getThemeBackgroundArgb())
         }
         installRenderSurface()

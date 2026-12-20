@@ -480,3 +480,89 @@ pub extern "system" fn Java_com_vinarky_devsuite_core_PdfNativeHandle_nativeRelo
     }))
     .unwrap_or(JNI_FALSE)
 }
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_PdfNativeHandle_nativeRenderTileRgba(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    page_index: jint,
+    full_w_px: jint,
+    full_h_px: jint,
+    tile_x_px: jint,
+    tile_y_px: jint,
+    tile_w_px: jint,
+    tile_h_px: jint,
+    color_mode: jint,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        if page_index < 0 || full_w_px <= 0 || full_h_px <= 0 || tile_w_px <= 0 || tile_h_px <= 0 {
+            return std::ptr::null_mut();
+        }
+        let mode = color_mode_from_int(color_mode);
+        let Some(Ok(bytes)) = with_pdf(pointer, |s| {
+            s.doc.as_ref().ok_or(()).and_then(|d| {
+                d.render_tile_rgba(
+                    page_index as usize,
+                    full_w_px as u32,
+                    full_h_px as u32,
+                    tile_x_px.max(0) as u32,
+                    tile_y_px.max(0) as u32,
+                    tile_w_px as u32,
+                    tile_h_px as u32,
+                    mode,
+                )
+                .map_err(|_| ())
+            })
+        }) else {
+            return std::ptr::null_mut();
+        };
+        env.byte_array_from_slice(&bytes)
+            .map(|a| a.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_com_vinarky_devsuite_core_PdfNativeHandle_nativeSelectTextRangeJson(
+    env: JNIEnv,
+    _this: JObject,
+    pointer: jlong,
+    page_index: jint,
+    x1_pt: jfloat,
+    y1_pt: jfloat,
+    x2_pt: jfloat,
+    y2_pt: jfloat,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        if page_index < 0 {
+            return std::ptr::null_mut();
+        }
+        let Some(Ok((text, rects))) = with_pdf(pointer, |s| {
+            s.doc.as_ref().ok_or(()).and_then(|d| {
+                d.select_text_range(page_index as usize, x1_pt, y1_pt, x2_pt, y2_pt)
+                    .map_err(|_| ())
+            })
+        }) else {
+            return std::ptr::null_mut();
+        };
+        let mut json = String::with_capacity(text.len() + rects.len() * 48 + 32);
+        let _ = write!(json, "{{\"text\":{},\"rects\":[", esc_json(&text));
+        for (i, r) in rects.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            let _ = write!(
+                json,
+                "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+                r.x_pt, r.y_pt, r.width_pt, r.height_pt
+            );
+        }
+        json.push_str("]}");
+        to_jstring(&env, &json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}

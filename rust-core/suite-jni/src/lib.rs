@@ -162,7 +162,48 @@ impl EditorSession {
             eff,
         );
         if let Some(cursor_line) = frame.cursor_line {
-            let visual_row = self.doc().doc_line_to_visual_row(cursor_line);
+            let line_text = self.doc().line_text_at(cursor_line);
+            let cursor_byte = frame.cursor_byte_in_line.min(line_text.len());
+            let mut cursor_char_byte = cursor_byte;
+            while cursor_char_byte > 0 && !line_text.is_char_boundary(cursor_char_byte) {
+                cursor_char_byte -= 1;
+            }
+
+            let visual_row = if frame.word_wrap {
+                self.ensure_wrap_prefix();
+                let visible = self.doc().visible_line_indices();
+                let base_row = match visible.binary_search(&cursor_line) {
+                    Ok(idx) => self.wrap_prefix_rows.get(idx).copied().unwrap_or(idx),
+                    Err(idx) => self.wrap_prefix_rows.get(idx).copied().unwrap_or(idx),
+                };
+                let doc_lines = self.doc().line_count().max(1);
+                let digits = doc_lines.to_string().len().max(2) as f32;
+                let gutter_width = (digits + 2.5) * (font_size * 0.62);
+                let wrap_width = (self.viewport_width - gutter_width - font_size).max(font_size * 4.0);
+                let prefix_text = &line_text[..cursor_char_byte];
+                let wrapped_sub = if prefix_text.is_empty() {
+                    0
+                } else {
+                    measure_wrapped_row_count(prefix_text, font_size, line_height, wrap_width)
+                        .saturating_sub(1)
+                };
+                base_row + wrapped_sub
+            } else {
+                let doc_lines = self.doc().line_count().max(1);
+                let digits = doc_lines.to_string().len().max(2) as f32;
+                let gutter_width = (digits + 2.5) * (font_size * 0.62);
+                let text_viewport_w = (self.viewport_width - gutter_width - font_size).max(font_size * 2.0);
+                let approx_col_chars = line_text[..cursor_char_byte].chars().count() as f32;
+                let cursor_x = approx_col_chars * (font_size * 0.6);
+                let margin = font_size * 1.5;
+                if cursor_x < self.scroll_x + margin {
+                    self.scroll_x = (cursor_x - margin).max(0.0);
+                } else if cursor_x > self.scroll_x + text_viewport_w - margin {
+                    self.scroll_x = (cursor_x - text_viewport_w + margin).max(0.0);
+                }
+                self.doc().doc_line_to_visual_row(cursor_line)
+            };
+
             let cursor_top = (visual_row as f32) * line_height;
             let cursor_bottom = cursor_top + line_height;
             if cursor_top < self.scroll_y {

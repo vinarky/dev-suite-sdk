@@ -160,6 +160,129 @@ impl<'a> PdfDocument<'a> {
         Ok(rgba)
     }
 
+    /// True native tile rendering via `pdfium-render`'s public transform + clip API.
+    /// Allocates only a `(tile_w x tile_h)` bitmap buffer even when `full_w x full_h` is huge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_tile_rgba(
+        &self,
+        page_index: usize,
+        full_w_px: u32,
+        full_h_px: u32,
+        tile_x_px: u32,
+        tile_y_px: u32,
+        tile_w_px: u32,
+        tile_h_px: u32,
+        color_mode: PdfColorMode,
+    ) -> Result<Vec<u8>, PdfError> {
+        let page = self
+            .inner
+            .pages()
+            .get(page_index as PdfPageIndex)
+            .map_err(|_| PdfError::InvalidPage(page_index))?;
+
+        let fw = full_w_px.max(1) as f32;
+        let fh = full_h_px.max(1) as f32;
+        let tw = tile_w_px.max(1) as Pixels;
+        let th = tile_h_px.max(1) as Pixels;
+        let page_w_pt = page.width().value.max(1.0);
+        let page_h_pt = page.height().value.max(1.0);
+        let width_scale = fw / page_w_pt;
+        let height_scale = fh / page_h_pt;
+
+        let tx_pt = -(tile_x_px as f32) / width_scale;
+        let ty_pt = -(fh - (tile_y_px as f32) - (th as f32)) / height_scale;
+
+        let config = PdfRenderConfig::new()
+            .set_target_size(full_w_px.max(1) as Pixels, full_h_px.max(1) as Pixels)
+            .translate(PdfPoints::new(tx_pt), PdfPoints::new(ty_pt))
+            .map_err(|e| PdfError::Render(e.to_string()))?
+            .clip(0, 0, tw, th)
+            .set_format(PdfBitmapFormat::BGRA);
+
+        let mut bitmap = PdfBitmap::empty(tw, th, PdfBitmapFormat::BGRA, page.bindings())
+            .map_err(|e| PdfError::Render(e.to_string()))?;
+        page.render_into_bitmap_with_config(&mut bitmap, &config)
+            .map_err(|e| PdfError::Render(e.to_string()))?;
+
+        let mut rgba = bitmap.as_rgba_bytes();
+        apply_color_mode_rgba(&mut rgba, color_mode);
+        Ok(rgba)
+    }
+
+    /// Select text between two top-left PDF-point coordinates and return `(text, merged_line_rects)`.
+    pub fn select_text_range(
+        &self,
+        page_index: usize,
+        x1_pt: f32,
+        y1_pt: f32,
+        x2_pt: f32,
+        y2_pt: f32,
+    ) -> Result<(String, Vec<PdfRect>), PdfError> {
+        let page = self
+            .inner
+            .pages()
+            .get(page_index as PdfPageIndex)
+            .map_err(|_| PdfError::InvalidPage(page_index))?;
+        let page_h = page.height().value;
+        let text = page.text().map_err(|e| PdfError::Text(e.to_string()))?;
+
+        let mut char_items: Vec<(char, PdfRect)> = Vec::new();
+        for ch in text.chars().iter() {
+            let Some(s) = ch.unicode_string() else { continue };
+            let Some(c) = s.chars().next() else { continue };
+            let Ok(bounds) = ch.loose_bounds() else { continue };
+            char_items.push((c, pdfium_rect_to_top_left(bounds, page_h)));
+        }
+        if char_items.is_empty() {
+            return Ok((String::new(), Vec::new()));
+        }
+
+        let nearest = |tx: f32, ty: f32| -> usize {
+            let mut best_idx = 0usize;
+            let mut best_score = f32::MAX;
+            for (i, (_, r)) in char_items.iter().enumerate() {
+                let cx = r.x_pt + r.width_pt * 0.5;
+                let cy = r.y_pt + r.height_pt * 0.5;
+                let dx = cx - tx;
+                let dy = cy - ty;
+                // Weight vertical distance slightly higher so lines stay intuitive
+                let score = dy * dy * 4.0 + dx * dx;
+                if score < best_score {
+                    best_score = score;
+                    best_idx = i;
+                }
+            }
+            best_idx
+        };
+
+        let i1 = nearest(x1_pt, y1_pt);
+        let i2 = nearest(x2_pt, y2_pt);
+        let (start, end) = if i1 <= i2 { (i1, i2) } else { (i2, i1) };
+
+        let mut selected_text = String::new();
+        let mut rects: Vec<PdfRect> = Vec::new();
+        for (c, r) in &char_items[start..=end] {
+            selected_text.push(*c);
+            if *c == '\r' || *c == '\n' {
+                continue;
+            }
+            if let Some(last) = rects.last_mut() {
+                let same_line = (r.y_pt - last.y_pt).abs() < last.height_pt.max(r.height_pt) * 0.6;
+                if same_line && r.x_pt >= last.x_pt - 2.0 {
+                    let right = (last.x_pt + last.width_pt).max(r.x_pt + r.width_pt);
+                    let bottom = (last.y_pt + last.height_pt).max(r.y_pt + r.height_pt);
+                    last.y_pt = last.y_pt.min(r.y_pt);
+                    last.width_pt = (right - last.x_pt).max(0.0);
+                    last.height_pt = (bottom - last.y_pt).max(0.0);
+                    continue;
+                }
+            }
+            rects.push(*r);
+        }
+
+        Ok((selected_text.trim().to_string(), rects))
+    }
+
     pub fn extract_page_text(&self, page_index: usize) -> Result<String, PdfError> {
         let page = self
             .inner
